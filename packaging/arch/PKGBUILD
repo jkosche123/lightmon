@@ -1,0 +1,22 @@
+# PKGBUILD für CachyOS / Arch Linux (Plasma 6)
+# Bauen: ../../build.sh ausführen, dann hier `makepkg -si`
+pkgname=lightmon-plasma6
+pkgver=1.0
+pkgrel=1
+pkgdesc="Leichtgewichtiger Systemmonitor für das Plasma-6-Panel (CPU, RAM, Temperatur, Netz)"
+arch=('any')
+license=('GPL-2.0-or-later')
+depends=('plasma-workspace' 'kcmutils')
+optdepends=('plasma-systemmonitor: Detailansicht per Klick auf das Widget')
+makedepends=('unzip')
+source=("lightmon-plasma6-$pkgver.plasmoid")
+noextract=("lightmon-plasma6-$pkgver.plasmoid")
+sha256sums=('SKIP')
+
+package() {
+    local dest="$pkgdir/usr/share/plasma/plasmoids/local.lightmon"
+    install -dm755 "$dest"
+    unzip -q "$srcdir/lightmon-plasma6-$pkgver.plasmoid" -d "$dest"
+    find "$dest" -type d -exec chmod 755 {} +
+    find "$dest" -type f -exec chmod 644 {} +
+}

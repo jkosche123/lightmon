@@ -1,0 +1,13 @@
+{
+    "KPlugin": {
+        "Id": "local.lightmon",
+        "Name": "LightMon",
+        "Description": "Leichtgewichtiger Systemmonitor (CPU, RAM, Temperatur, Netz) direkt aus /proc",
+        "Icon": "utilities-system-monitor",
+        "Category": "System Information",
+        "License": "GPL-2.0+",
+        "Version": "1.0"
+    },
+    "X-Plasma-API-Minimum-Version": "6.0",
+    "KPackageStructure": "Plasma/Applet"
+}

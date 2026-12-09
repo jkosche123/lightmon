@@ -1,0 +1,6 @@
+# Build-Ergebnisse
+dist/
+packaging/arch/*.plasmoid
+packaging/arch/*.pkg.tar.zst
+packaging/arch/src/
+packaging/arch/pkg/
