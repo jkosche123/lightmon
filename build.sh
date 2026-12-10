@@ -12,12 +12,26 @@ if ! cmp -s plasma5/contents/code/parse.js plasma6/contents/code/parse.js; then
     exit 1
 fi
 
+if command -v zip >/dev/null; then
+    ZIPPER="zip"
+elif command -v bsdtar >/dev/null; then
+    ZIPPER="bsdtar"
+else
+    echo "Weder zip noch bsdtar gefunden – bitte eines davon installieren" >&2
+    exit 1
+fi
+
 rm -rf "$DIST"
 mkdir -p "$DIST"
 
 build_plasmoid() {
     local major="$1"
-    (cd "plasma$major" && zip -qr "../$DIST/lightmon-plasma$major-$VERSION.plasmoid" metadata.json contents)
+    local out="../$DIST/lightmon-plasma$major-$VERSION.plasmoid"
+    if [ "$ZIPPER" = zip ]; then
+        (cd "plasma$major" && zip -qr "$out" metadata.json contents)
+    else
+        (cd "plasma$major" && bsdtar --format zip -cf "$out" metadata.json contents)
+    fi
 }
 
 build_deb() {
@@ -54,8 +68,12 @@ EOF
 
 build_plasmoid 5
 build_plasmoid 6
-build_deb 5 "plasma-workspace (<< 4:6.0)" "lightmon-plasma6"
-build_deb 6 "plasma-workspace (>= 4:6.0)" "lightmon-plasma5"
+if command -v dpkg-deb >/dev/null; then
+    build_deb 5 "plasma-workspace (<< 4:6.0)" "lightmon-plasma6"
+    build_deb 6 "plasma-workspace (>= 4:6.0)" "lightmon-plasma5"
+else
+    echo "Hinweis: dpkg-deb nicht gefunden – .deb-Pakete werden übersprungen" >&2
+fi
 
 # Quelle für das Arch-PKGBUILD
 cp "$DIST/lightmon-plasma6-$VERSION.plasmoid" packaging/arch/
