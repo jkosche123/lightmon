@@ -3,7 +3,7 @@
 set -euo pipefail
 
 cd "$(dirname "$0")"
-VERSION="1.0"
+VERSION="1.1"
 PLUGIN_ID="local.lightmon"
 DIST="dist"
 
@@ -60,8 +60,8 @@ Section: kde
 Priority: optional
 Installed-Size: $(du -sk "$root/usr" | cut -f1)
 Description: Leichtgewichtiger Systemmonitor für das Plasma-$major-Panel
- Zeigt CPU-, RAM-Auslastung, CPU-Temperatur und Netzwerkrate direkt aus
- /proc und /sys an, ohne ksystemstats.
+ Zeigt CPU-, RAM-Auslastung, CPU-Temperatur, Netzwerkrate und per Klick die
+ Top-10-Prozesse direkt aus /proc und /sys an, ohne ksystemstats.
 EOF
     dpkg-deb --root-owner-group --build "$root" "$DIST/${name}_${VERSION}_all.deb" >/dev/null
 }

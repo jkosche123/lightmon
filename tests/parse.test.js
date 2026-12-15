@@ -1,0 +1,123 @@
+// Tests für contents/code/parse.js – ausführen mit: node --test
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const vm = require("node:vm");
+
+function load(version) {
+    const file = path.join(__dirname, "..", version, "contents", "code", "parse.js");
+    const src = fs.readFileSync(file, "utf8").replace(/^\.pragma library\s*/, "");
+    const ctx = {};
+    vm.runInNewContext(src, ctx);
+    return ctx;
+}
+
+const P = load("plasma6");
+
+const SNAPSHOT_1 = [
+    "cpu  1000 0 500 8000 500 0 0 0 0 0",
+    "cpu0 500 0 250 4000 250 0 0 0 0 0",
+    "intr 12345 1 2 3",
+    "MemTotal:       16000000 kB",
+    "MemAvailable:    4000000 kB",
+    "SwapTotal:       2000000 kB",
+    "SwapFree:        1500000 kB",
+    "0.50 0.40 0.30 2/900 12345",
+    "Inter-|   Receive",
+    " face |bytes    packets errs drop fifo frame compressed multicast|bytes",
+    "    lo: 999 1 0 0 0 0 0 0 999 1 0 0 0 0 0 0",
+    "  eth0: 1000 10 0 0 0 0 0 0 2000 20 0 0 0 0 0 0",
+    "1 (systemd) S 0 1 1 0 -1 4194560 0 0 0 0 10 5 0 0 20 0 1 0 1 1000 300 0",
+    "42 (Web Content) R 1 42 42 0 -1 0 0 0 0 0 100 50 0 0 20 0 1 0 1 1000 2000 0",
+    "77 (weird) name)) S 1 77 77 0 -1 0 0 0 0 0 1 1 0 0 20 0 1 0 1 1000 50 0",
+    "55000"
+].join("\n");
+
+// 1000 Jiffies später: Web Content +300, systemd +10, weird +0
+const SNAPSHOT_2 = SNAPSHOT_1
+    .replace("cpu  1000 0 500 8000 500", "cpu  1400 0 700 8400 500")
+    .replace("  eth0: 1000 10", "  eth0: 5000 10")
+    .replace("(Web Content) R 1 42 42 0 -1 0 0 0 0 0 100 50", "(Web Content) R 1 42 42 0 -1 0 0 0 0 0 300 150")
+    .replace("(systemd) S 0 1 1 0 -1 4194560 0 0 0 0 10 5", "(systemd) S 0 1 1 0 -1 4194560 0 0 0 0 15 10");
+
+test("parse liest System-Kennzahlen", () => {
+    const r = P.parse(SNAPSHOT_1);
+    assert.equal(r.cpuTotal, 10000);
+    assert.equal(r.cpuIdle, 8500);
+    assert.equal(r.memTotal, 16000000);
+    assert.equal(r.memAvail, 4000000);
+    assert.equal(r.swapFree, 1500000);
+    assert.deepEqual(Array.from(r.load), [0.5, 0.4, 0.3]);
+    assert.equal(r.netRx, 1000);
+    assert.equal(r.netTx, 2000);
+    assert.equal(r.temp, 55);
+});
+
+test("parse liest Prozesse inklusive Namen mit Leerzeichen und Klammern", () => {
+    const r = P.parse(SNAPSHOT_1);
+    assert.deepEqual(Object.keys(r.procs).sort(), ["1", "42", "77"]);
+    assert.equal(r.procs["42"].name, "Web Content");
+    assert.equal(r.procs["42"].ticks, 150);
+    assert.equal(r.procs["42"].rssPages, 2000);
+    assert.equal(r.procs["77"].name, "weird) name)");
+    assert.equal(r.procs["77"].ticks, 2);
+});
+
+test("cpuPercent rechnet Last zwischen zwei Messungen", () => {
+    const a = P.parse(SNAPSHOT_1);
+    const b = P.parse(SNAPSHOT_2);
+    assert.equal(P.cpuPercent(null, b), 0);
+    assert.equal(P.cpuPercent(a, b), 60);
+});
+
+test("topProcesses sortiert nach CPU-Anteil seit letzter Messung", () => {
+    const a = P.parse(SNAPSHOT_1);
+    const b = P.parse(SNAPSHOT_2);
+    const top = P.topProcesses(a, b, "cpu", 2, 4096);
+    assert.equal(top.length, 2);
+    assert.equal(top[0].pid, 42);
+    assert.equal(top[0].cpu, 30);
+    assert.equal(top[0].mem, 2000 * 4096);
+    assert.equal(top[1].pid, 1);
+    assert.equal(top[1].cpu, 1);
+});
+
+test("topProcesses sortiert nach RAM", () => {
+    const b = P.parse(SNAPSHOT_2);
+    const top = P.topProcesses(null, b, "mem", 10, 4096);
+    assert.deepEqual(Array.from(top, p => p.pid), [42, 1, 77]);
+    assert.ok(top.every(p => Number.isNaN(p.cpu)), "ohne Vormessung ist CPU unbekannt");
+});
+
+test("topProcesses ignoriert wiederverwendete PIDs", () => {
+    const a = P.parse(SNAPSHOT_1);
+    const b = P.parse(SNAPSHOT_2.replace("(Web Content)", "(other)"));
+    const p42 = P.topProcesses(a, b, "mem", 10, 4096).find(p => p.pid === 42);
+    assert.ok(Number.isNaN(p42.cpu));
+});
+
+test("topProcesses ohne Prozessdaten liefert leere Liste", () => {
+    const r = P.parse("cpu  1 2 3 4 5 6 7 8\n");
+    assert.deepEqual(Array.from(P.topProcesses(null, r, "cpu", 10, 4096)), []);
+});
+
+test("parse blendet Zombie-Prozesse aus", () => {
+    const r = P.parse(SNAPSHOT_1 + "\n99 (yes) Z 1 99 99 0 -1 0 0 0 0 0 500 0 0 0 20 0 1 0 1 0 0 0");
+    assert.equal(r.procs["99"], undefined);
+    assert.equal(Object.keys(r.procs).length, 3);
+});
+
+test("formatBytes wechselt ab 1000 zur nächsten Einheit", () => {
+    assert.equal(P.formatBytes(512), "512 B");
+    assert.equal(P.formatBytes(999 * 1024), "999.0 KiB");
+    assert.equal(P.formatBytes(1020 * 1024), "1.0 MiB");
+    assert.equal(P.formatBytes(1.5 * 1024 * 1024 * 1024), "1.5 GiB");
+    assert.equal(P.formatRate(2048), "2.0 KiB/s");
+});
+
+test("plasma5 und plasma6 nutzen dieselbe parse.js", () => {
+    const a = fs.readFileSync(path.join(__dirname, "..", "plasma5/contents/code/parse.js"), "utf8");
+    const b = fs.readFileSync(path.join(__dirname, "..", "plasma6/contents/code/parse.js"), "utf8");
+    assert.equal(a, b);
+});

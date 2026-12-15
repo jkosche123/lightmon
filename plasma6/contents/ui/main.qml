@@ -12,8 +12,10 @@ PlasmoidItem {
 
     readonly property int intervalMs: Math.max(1, Plasmoid.configuration.interval) * 1000
     readonly property bool vertical: Plasmoid.formFactor === PlasmaCore.Types.Vertical
+    readonly property int topCount: 10
 
     property string tempFile: ""
+    property int pageSize: 4096
     property var prev: null
     property double prevTime: 0
 
@@ -28,26 +30,50 @@ PlasmoidItem {
     property real rxRate: 0
     property real txRate: 0
 
+    // Prozessliste – wird nur gelesen, solange das Popup offen ist
+    property string sortBy: "cpu"
+    property var topProcs: []
+    property real topMaxCpu: 0
+    property real topMaxMem: 0
+    property var procPrev: null
+    property var procCur: null
+    property var cmdlines: ({})
+    property var pendingKill: null
+    property string killMessage: ""
+    property bool killFailed: false
+
     readonly property string statCommand: "cat /proc/stat /proc/meminfo /proc/loadavg /proc/net/dev"
         + (tempFile !== "" ? " " + tempFile : "")
+        + (expanded ? "; cat /proc/[0-9]*/stat 2>/dev/null" : "")
 
-    // Sucht einmalig die Datei mit der CPU-Package-Temperatur (hwmon-Nummern ändern sich beim Booten)
-    readonly property string probeCommand: "for h in /sys/class/hwmon/hwmon*; do "
-        + "case \"$(cat $h/name 2>/dev/null)\" in coretemp|k10temp|zenpower) echo $h/temp1_input; exit;; esac; done; "
-        + "for z in /sys/class/thermal/thermal_zone*; do "
-        + "[ \"$(cat $z/type 2>/dev/null)\" = x86_pkg_temp ] && { echo $z/temp; exit; }; done; true"
+    // Einmalig: Datei mit der CPU-Package-Temperatur (hwmon-Nummern ändern sich beim Booten) und Seitengröße
+    readonly property string probeCommand: "T=; for h in /sys/class/hwmon/hwmon*; do "
+        + "case \"$(cat $h/name 2>/dev/null)\" in coretemp|k10temp|zenpower) T=$h/temp1_input; break;; esac; done; "
+        + "if [ -z \"$T\" ]; then for z in /sys/class/thermal/thermal_zone*; do "
+        + "[ \"$(cat $z/type 2>/dev/null)\" = x86_pkg_temp ] && { T=$z/temp; break; }; done; fi; "
+        + "echo \"$T\"; getconf PAGESIZE"
 
     preferredRepresentation: compactRepresentation
-    // Plasma 6 erzeugt die Kompaktansicht nur, wenn auch eine Vollansicht definiert ist
-    fullRepresentation: PlasmaComponents3.Label {
-        Layout.minimumWidth: Kirigami.Units.gridUnit * 14
-        padding: Kirigami.Units.largeSpacing
-        textFormat: Text.RichText
-        text: root.tooltipText()
+    fullRepresentation: FullView {
+        lm: root
     }
     toolTipMainText: "Systemauslastung"
     toolTipTextFormat: Text.RichText
     toolTipSubText: tooltipText()
+
+    onExpandedChanged: {
+        if (root.expanded) {
+            sample();
+            quickSample.start();
+        } else {
+            topProcs = [];
+            procPrev = null;
+            procCur = null;
+            cmdlines = {};
+            pendingKill = null;
+            killMessage = "";
+        }
+    }
 
     P5Support.DataSource {
         id: exec
@@ -56,7 +82,10 @@ PlasmoidItem {
         onNewData: (sourceName, data) => {
             const out = data["stdout"] || "";
             if (sourceName === root.probeCommand) {
-                root.tempFile = out.trim();
+                const lines = out.split("\n");
+                root.tempFile = (lines[0] || "").trim();
+                const ps = parseInt(lines[1], 10);
+                if (ps > 0) root.pageSize = ps;
                 poll.start();
                 root.sample();
             } else if (sourceName === root.statCommand) {
@@ -66,11 +95,22 @@ PlasmoidItem {
         }
     }
 
+    // Kurzlebige Befehle: Systemüberwachung starten, cmdline lesen, Prozess beenden
     P5Support.DataSource {
-        id: launcher
+        id: aux
         engine: "executable"
         connectedSources: []
-        onNewData: (sourceName, data) => disconnectSource(sourceName)
+        property var handlers: ({})
+        function run(cmd, handler) {
+            handlers[cmd] = handler;
+            connectSource(cmd);
+        }
+        onNewData: (sourceName, data) => {
+            const handler = handlers[sourceName];
+            delete handlers[sourceName];
+            disconnectSource(sourceName);
+            if (handler) handler(data);
+        }
     }
 
     Timer {
@@ -78,6 +118,19 @@ PlasmoidItem {
         interval: root.intervalMs
         repeat: true
         onTriggered: root.sample()
+    }
+
+    // Nach dem Öffnen schnell eine zweite Messung, damit die CPU-Werte der Prozesse erscheinen
+    Timer {
+        id: quickSample
+        interval: 700
+        onTriggered: root.sample()
+    }
+
+    Timer {
+        id: clearKillMessage
+        interval: 5000
+        onTriggered: root.killMessage = ""
     }
 
     Component.onCompleted: exec.connectSource(probeCommand)
@@ -102,8 +155,80 @@ PlasmoidItem {
             rxRate = Math.max(0, (cur.netRx - prev.netRx) / dt);
             txRate = Math.max(0, (cur.netTx - prev.netTx) / dt);
         }
+        if (expanded && cur.procs) {
+            procPrev = procCur;
+            procCur = cur;
+            refreshTop();
+        }
         prev = cur;
         prevTime = now;
+    }
+
+    function refreshTop() {
+        if (!procCur) return;
+        const list = Parse.topProcesses(procPrev, procCur, sortBy, topCount, pageSize);
+        let maxCpu = 0;
+        let maxMem = 0;
+        for (const p of list) {
+            if (!isNaN(p.cpu)) maxCpu = Math.max(maxCpu, p.cpu);
+            maxMem = Math.max(maxMem, p.mem);
+        }
+        topMaxCpu = maxCpu;
+        topMaxMem = maxMem;
+        topProcs = list;
+    }
+
+    function setSortBy(key) {
+        sortBy = key;
+        refreshTop();
+    }
+
+    // Balkenlänge relativ zum größten Wert der aktuellen Sortierung
+    function shareOf(p) {
+        if (sortBy === "mem") return topMaxMem > 0 ? p.mem / topMaxMem : 0;
+        return topMaxCpu > 0 && p.cpu >= 0 ? p.cpu / topMaxCpu : 0;
+    }
+
+    function fetchCmdline(pid) {
+        const id = parseInt(pid, 10);
+        if (!(id > 0) || cmdlines[id] !== undefined) return;
+        aux.run("tr '\\0' ' ' < /proc/" + id + "/cmdline 2>/dev/null", data => {
+            const c = Object.assign({}, cmdlines);
+            c[id] = (data["stdout"] || "").trim();
+            cmdlines = c;
+        });
+    }
+
+    function requestKill(pid, name) {
+        killMessage = "";
+        pendingKill = { pid: parseInt(pid, 10), name: name };
+    }
+
+    function cancelKill() {
+        pendingKill = null;
+    }
+
+    function confirmKill() {
+        if (!pendingKill || !(pendingKill.pid > 0)) return;
+        const target = pendingKill;
+        pendingKill = null;
+        aux.run("kill -TERM " + target.pid, data => {
+            const code = data["exit code"];
+            killFailed = code !== 0;
+            if (killFailed) {
+                const err = (data["stderr"] || "").trim();
+                killMessage = "„" + target.name + "“ konnte nicht beendet werden"
+                    + (err.indexOf("not permitted") >= 0 ? ": keine Berechtigung" : (err ? ": " + err : ""));
+            } else {
+                killMessage = "„" + target.name + "“ (PID " + target.pid + ") beendet";
+            }
+            clearKillMessage.restart();
+            sample();
+        });
+    }
+
+    function launchMonitor() {
+        aux.run("setsid plasma-systemmonitor >/dev/null 2>&1 &", null);
     }
 
     function levelColor(pct) {
@@ -131,7 +256,7 @@ PlasmoidItem {
         for (const row of rows) {
             html += "<tr><td><b>" + row[0] + "</b>&nbsp;&nbsp;</td><td>" + row[1] + "</td></tr>";
         }
-        return html + "</table><br><i>Klick öffnet die Systemüberwachung</i>";
+        return html + "</table><br><i>Klick zeigt die Top-Prozesse</i>";
     }
 
     component Metric: RowLayout {
@@ -173,7 +298,7 @@ PlasmoidItem {
         Layout.preferredWidth: Layout.minimumWidth
         Layout.preferredHeight: Layout.minimumHeight
 
-        onClicked: launcher.connectSource("setsid plasma-systemmonitor >/dev/null 2>&1 &")
+        onClicked: root.expanded = !root.expanded
 
         GridLayout {
             id: grid

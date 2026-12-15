@@ -3,6 +3,7 @@ import QtQuick.Layouts 1.15
 import org.kde.plasma.plasmoid 2.0
 import org.kde.plasma.core 2.0 as PlasmaCore
 import org.kde.plasma.components 3.0 as PlasmaComponents3
+import org.kde.kirigami 2.20 as Kirigami
 import "../code/parse.js" as Parse
 
 Item {
@@ -10,9 +11,11 @@ Item {
 
     readonly property int intervalMs: Math.max(1, plasmoid.configuration.interval) * 1000
     readonly property bool vertical: plasmoid.formFactor === PlasmaCore.Types.Vertical
+    readonly property bool expanded: plasmoid.expanded
+    readonly property int topCount: 10
 
     property string tempFile: ""
-    property bool tempProbed: false
+    property int pageSize: 4096
     property var prev: null
     property double prevTime: 0
 
@@ -27,19 +30,50 @@ Item {
     property real rxRate: 0
     property real txRate: 0
 
+    // Prozessliste – wird nur gelesen, solange das Popup offen ist
+    property string sortBy: "cpu"
+    property var topProcs: []
+    property real topMaxCpu: 0
+    property real topMaxMem: 0
+    property var procPrev: null
+    property var procCur: null
+    property var cmdlines: ({})
+    property var pendingKill: null
+    property string killMessage: ""
+    property bool killFailed: false
+
     readonly property string statCommand: "cat /proc/stat /proc/meminfo /proc/loadavg /proc/net/dev"
         + (tempFile !== "" ? " " + tempFile : "")
+        + (expanded ? "; cat /proc/[0-9]*/stat 2>/dev/null" : "")
 
-    // Sucht einmalig die Datei mit der CPU-Package-Temperatur (hwmon-Nummern ändern sich beim Booten)
-    readonly property string probeCommand: "for h in /sys/class/hwmon/hwmon*; do "
-        + "case \"$(cat $h/name 2>/dev/null)\" in coretemp|k10temp|zenpower) echo $h/temp1_input; exit;; esac; done; "
-        + "for z in /sys/class/thermal/thermal_zone*; do "
-        + "[ \"$(cat $z/type 2>/dev/null)\" = x86_pkg_temp ] && { echo $z/temp; exit; }; done; true"
+    // Einmalig: Datei mit der CPU-Package-Temperatur (hwmon-Nummern ändern sich beim Booten) und Seitengröße
+    readonly property string probeCommand: "T=; for h in /sys/class/hwmon/hwmon*; do "
+        + "case \"$(cat $h/name 2>/dev/null)\" in coretemp|k10temp|zenpower) T=$h/temp1_input; break;; esac; done; "
+        + "if [ -z \"$T\" ]; then for z in /sys/class/thermal/thermal_zone*; do "
+        + "[ \"$(cat $z/type 2>/dev/null)\" = x86_pkg_temp ] && { T=$z/temp; break; }; done; fi; "
+        + "echo \"$T\"; getconf PAGESIZE"
 
     Plasmoid.preferredRepresentation: Plasmoid.compactRepresentation
+    Plasmoid.fullRepresentation: FullView {
+        lm: root
+    }
     Plasmoid.toolTipMainText: "Systemauslastung"
     Plasmoid.toolTipTextFormat: Text.RichText
     Plasmoid.toolTipSubText: tooltipText()
+
+    onExpandedChanged: {
+        if (root.expanded) {
+            sample();
+            quickSample.start();
+        } else {
+            topProcs = [];
+            procPrev = null;
+            procCur = null;
+            cmdlines = {};
+            pendingKill = null;
+            killMessage = "";
+        }
+    }
 
     PlasmaCore.DataSource {
         id: exec
@@ -48,8 +82,10 @@ Item {
         onNewData: {
             var out = data["stdout"] || "";
             if (sourceName === root.probeCommand) {
-                root.tempFile = out.trim();
-                root.tempProbed = true;
+                var lines = out.split("\n");
+                root.tempFile = (lines[0] || "").trim();
+                var ps = parseInt(lines[1], 10);
+                if (ps > 0) root.pageSize = ps;
                 poll.start();
                 root.sample();
             } else if (sourceName === root.statCommand) {
@@ -59,11 +95,22 @@ Item {
         }
     }
 
+    // Kurzlebige Befehle: Systemüberwachung starten, cmdline lesen, Prozess beenden
     PlasmaCore.DataSource {
-        id: launcher
+        id: aux
         engine: "executable"
         connectedSources: []
-        onNewData: disconnectSource(sourceName)
+        property var handlers: ({})
+        function run(cmd, handler) {
+            handlers[cmd] = handler;
+            connectSource(cmd);
+        }
+        onNewData: {
+            var handler = handlers[sourceName];
+            delete handlers[sourceName];
+            disconnectSource(sourceName);
+            if (handler) handler(data);
+        }
     }
 
     Timer {
@@ -71,6 +118,19 @@ Item {
         interval: root.intervalMs
         repeat: true
         onTriggered: root.sample()
+    }
+
+    // Nach dem Öffnen schnell eine zweite Messung, damit die CPU-Werte der Prozesse erscheinen
+    Timer {
+        id: quickSample
+        interval: 700
+        onTriggered: root.sample()
+    }
+
+    Timer {
+        id: clearKillMessage
+        interval: 5000
+        onTriggered: root.killMessage = ""
     }
 
     Component.onCompleted: exec.connectSource(probeCommand)
@@ -95,20 +155,92 @@ Item {
             rxRate = Math.max(0, (cur.netRx - prev.netRx) / dt);
             txRate = Math.max(0, (cur.netTx - prev.netTx) / dt);
         }
+        if (expanded && cur.procs) {
+            procPrev = procCur;
+            procCur = cur;
+            refreshTop();
+        }
         prev = cur;
         prevTime = now;
     }
 
+    function refreshTop() {
+        if (!procCur) return;
+        var list = Parse.topProcesses(procPrev, procCur, sortBy, topCount, pageSize);
+        var maxCpu = 0;
+        var maxMem = 0;
+        for (var i = 0; i < list.length; i++) {
+            if (!isNaN(list[i].cpu)) maxCpu = Math.max(maxCpu, list[i].cpu);
+            maxMem = Math.max(maxMem, list[i].mem);
+        }
+        topMaxCpu = maxCpu;
+        topMaxMem = maxMem;
+        topProcs = list;
+    }
+
+    function setSortBy(key) {
+        sortBy = key;
+        refreshTop();
+    }
+
+    // Balkenlänge relativ zum größten Wert der aktuellen Sortierung
+    function shareOf(p) {
+        if (sortBy === "mem") return topMaxMem > 0 ? p.mem / topMaxMem : 0;
+        return topMaxCpu > 0 && p.cpu >= 0 ? p.cpu / topMaxCpu : 0;
+    }
+
+    function fetchCmdline(pid) {
+        var id = parseInt(pid, 10);
+        if (!(id > 0) || cmdlines[id] !== undefined) return;
+        aux.run("tr '\\0' ' ' < /proc/" + id + "/cmdline 2>/dev/null", function (data) {
+            var c = Object.assign({}, cmdlines);
+            c[id] = (data["stdout"] || "").trim();
+            cmdlines = c;
+        });
+    }
+
+    function requestKill(pid, name) {
+        killMessage = "";
+        pendingKill = { pid: parseInt(pid, 10), name: name };
+    }
+
+    function cancelKill() {
+        pendingKill = null;
+    }
+
+    function confirmKill() {
+        if (!pendingKill || !(pendingKill.pid > 0)) return;
+        var target = pendingKill;
+        pendingKill = null;
+        aux.run("kill -TERM " + target.pid, function (data) {
+            var code = data["exit code"];
+            killFailed = code !== 0;
+            if (killFailed) {
+                var err = (data["stderr"] || "").trim();
+                killMessage = "„" + target.name + "“ konnte nicht beendet werden"
+                    + (err.indexOf("not permitted") >= 0 ? ": keine Berechtigung" : (err ? ": " + err : ""));
+            } else {
+                killMessage = "„" + target.name + "“ (PID " + target.pid + ") beendet";
+            }
+            clearKillMessage.restart();
+            sample();
+        });
+    }
+
+    function launchMonitor() {
+        aux.run("setsid plasma-systemmonitor >/dev/null 2>&1 &", null);
+    }
+
     function levelColor(pct) {
-        if (pct >= 90) return PlasmaCore.Theme.negativeTextColor;
-        if (pct >= 70) return PlasmaCore.Theme.neutralTextColor;
-        return PlasmaCore.Theme.highlightColor;
+        if (pct >= 90) return Kirigami.Theme.negativeTextColor;
+        if (pct >= 70) return Kirigami.Theme.neutralTextColor;
+        return Kirigami.Theme.highlightColor;
     }
 
     function tempColor(t) {
-        if (t >= 90) return PlasmaCore.Theme.negativeTextColor;
-        if (t >= 75) return PlasmaCore.Theme.neutralTextColor;
-        return PlasmaCore.Theme.textColor;
+        if (t >= 90) return Kirigami.Theme.negativeTextColor;
+        if (t >= 75) return Kirigami.Theme.neutralTextColor;
+        return Kirigami.Theme.textColor;
     }
 
     function tooltipText() {
@@ -124,7 +256,7 @@ Item {
         for (var i = 0; i < rows.length; i++) {
             html += "<tr><td><b>" + rows[i][0] + "</b>&nbsp;&nbsp;</td><td>" + rows[i][1] + "</td></tr>";
         }
-        return html + "</table><br><i>Klick öffnet die Systemüberwachung</i>";
+        return html + "</table><br><i>Klick zeigt die Top-Prozesse</i>";
     }
 
     component Metric: RowLayout {
@@ -161,13 +293,12 @@ Item {
     }
 
     Plasmoid.compactRepresentation: MouseArea {
-        id: compact
         Layout.minimumWidth: root.vertical ? -1 : grid.implicitWidth + PlasmaCore.Units.smallSpacing * 2
         Layout.minimumHeight: root.vertical ? grid.implicitHeight + PlasmaCore.Units.smallSpacing * 2 : -1
         Layout.preferredWidth: Layout.minimumWidth
         Layout.preferredHeight: Layout.minimumHeight
 
-        onClicked: launcher.connectSource("setsid plasma-systemmonitor >/dev/null 2>&1 &")
+        onClicked: plasmoid.expanded = !plasmoid.expanded
 
         GridLayout {
             id: grid
