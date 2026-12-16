@@ -28,10 +28,37 @@ ColumnLayout {
     TextMetrics { id: cpuMetrics; font.pointSize: view.smallPointSize; text: "100.0 %" }
     TextMetrics { id: memMetrics; font.pointSize: view.smallPointSize; text: "999.9 MiB" }
 
+    // Verlauf der letzten Minute als Linie
+    component Spark: Canvas {
+        property var points: []
+        property color lineColor: Kirigami.Theme.highlightColor
+        onPointsChanged: requestPaint()
+        onLineColorChanged: requestPaint()
+        onPaint: view.drawSpark(getContext("2d"), width, height, points, lineColor)
+    }
+
+    // Eigene Funktion, weil Qt 5 im onPaint einer Inline-Komponente keine const-Variablen annimmt
+    function drawSpark(ctx, width, height, points, color) {
+        ctx.clearRect(0, 0, width, height);
+        if (points.length < 2) return;
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 1.5;
+        ctx.lineJoin = "round";
+        ctx.beginPath();
+        // 1 px Rand, damit die Linie oben und unten nicht abgeschnitten wird
+        for (const p of points) ctx.lineTo(p.x * width, 1 + (1 - p.y) * (height - 2));
+        ctx.stroke();
+    }
+
+    function spark(history, bottom, top) {
+        return Parse.sparkline(history, history.length ? history[history.length - 1].time : 0, lm.historySpan, bottom, top);
+    }
+
     component Tile: Rectangle {
         property string title
         property string value
         property string sub
+        property alias points: sparkCanvas.points
         Layout.fillWidth: true
         Layout.preferredWidth: 1
         implicitHeight: tileCol.implicitHeight + Kirigami.Units.smallSpacing * 2
@@ -60,6 +87,12 @@ ColumnLayout {
                 elide: Text.ElideRight
                 Layout.fillWidth: true
             }
+            Spark {
+                id: sparkCanvas
+                Layout.fillWidth: true
+                Layout.topMargin: Kirigami.Units.smallSpacing
+                Layout.preferredHeight: Math.round(Kirigami.Units.gridUnit * 1.2)
+            }
         }
     }
 
@@ -86,21 +119,86 @@ ColumnLayout {
             title: "CPU"
             value: Math.round(view.lm.cpu) + " %"
             sub: view.lm.load ? i18n("Load %1", view.lm.load[0].toFixed(2)) : ""
+            points: view.spark(view.lm.cpuHistory, 0, 100)
         }
         Tile {
             title: "RAM"
             value: Math.round(view.lm.mem) + " %"
             sub: Parse.formatBytes(view.lm.memUsedKb * 1024) + " / " + Parse.formatBytes(view.lm.memTotalKb * 1024)
+            points: view.spark(view.lm.memHistory, 0, 100)
         }
         Tile {
             title: i18n("Temperature")
             value: isNaN(view.lm.temp) ? "–" : Math.round(view.lm.temp) + "°"
             sub: view.lm.swapTotalKb > 0 ? i18n("Swap %1", Parse.formatBytes(view.lm.swapUsedKb * 1024)) : ""
+            points: view.spark(view.lm.tempHistory, 30, 100)
         }
         Tile {
             title: i18n("Network")
             value: "↓ " + Parse.formatRate(view.lm.rxRate)
             sub: "↑ " + Parse.formatRate(view.lm.txRate)
+            // mindestens 100 KiB/s als Skala, damit Grundrauschen flach bleibt
+            points: view.spark(view.lm.netHistory, 0, 102400)
+        }
+    }
+
+    // Umschalter für das Energieprofil
+    PlasmaComponents3.Label {
+        visible: profileSwitch.visible
+        text: i18n("Power profile")
+        font.pointSize: view.smallPointSize
+        opacity: 0.7
+    }
+    RowLayout {
+        id: profileSwitch
+        visible: view.lm.powerProfiles.length > 0
+        Layout.fillWidth: true
+        spacing: Kirigami.Units.smallSpacing
+
+        Repeater {
+            model: view.lm.powerProfiles
+
+            delegate: Rectangle {
+                id: segment
+                required property string modelData
+                readonly property bool active: modelData === view.lm.powerProfile
+                Layout.fillWidth: true
+                Layout.preferredWidth: 1
+                implicitHeight: segmentRow.implicitHeight + Kirigami.Units.smallSpacing * 2
+                radius: 3
+                color: Qt.rgba(Kirigami.Theme.highlightColor.r, Kirigami.Theme.highlightColor.g, Kirigami.Theme.highlightColor.b,
+                    active ? 0.2 : segmentMouse.containsMouse ? 0.1 : 0)
+                border.width: 1
+                border.color: active ? Kirigami.Theme.highlightColor
+                    : Qt.rgba(Kirigami.Theme.textColor.r, Kirigami.Theme.textColor.g, Kirigami.Theme.textColor.b, 0.2)
+
+                RowLayout {
+                    id: segmentRow
+                    anchors.centerIn: parent
+                    width: Math.min(implicitWidth, parent.width - Kirigami.Units.smallSpacing * 2)
+                    spacing: Kirigami.Units.smallSpacing
+                    Kirigami.Icon {
+                        source: view.lm.profileIconFor(segment.modelData)
+                        isMask: true
+                        color: view.lm.profileColor(segment.modelData)
+                        Layout.preferredWidth: Math.round(segmentLabel.implicitHeight)
+                        Layout.preferredHeight: Layout.preferredWidth
+                    }
+                    PlasmaComponents3.Label {
+                        id: segmentLabel
+                        text: view.lm.profileName(segment.modelData)
+                        elide: Text.ElideRight
+                        Layout.fillWidth: true
+                    }
+                }
+                MouseArea {
+                    id: segmentMouse
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: view.lm.setPowerProfile(segment.modelData)
+                }
+            }
         }
     }
 

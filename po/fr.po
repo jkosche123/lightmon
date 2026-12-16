@@ -116,3 +116,36 @@ msgstr "Afficher le débit réseau"
 
 msgid "Show bars next to values"
 msgstr "Afficher des barres à côté des valeurs"
+
+msgid "Power profile"
+msgstr "Profil d’alimentation"
+
+msgid "Power saver"
+msgstr "Économie"
+
+msgid "Balanced"
+msgstr "Équilibré"
+
+msgid "Performance"
+msgstr "Performance"
+
+msgid "CPU governor"
+msgstr "Gouverneur du processeur"
+
+msgid "Could not switch the power profile"
+msgstr "Impossible de changer le profil d’alimentation"
+
+msgid "Click the symbol to switch the power profile"
+msgstr "Cliquer sur le symbole pour changer de profil d’alimentation"
+
+msgid "Power draw"
+msgstr "Consommation"
+
+msgid "Power draw on battery"
+msgstr "Consommation sur batterie"
+
+msgid "Show power draw on battery"
+msgstr "Afficher la consommation sur batterie"
+
+msgid "Compact: only bars for CPU and RAM"
+msgstr "Compact : barres seules pour CPU et RAM"

@@ -116,3 +116,36 @@ msgstr "Netzwerkrate anzeigen"
 
 msgid "Show bars next to values"
 msgstr "Balken neben den Werten anzeigen"
+
+msgid "Power profile"
+msgstr "Energieprofil"
+
+msgid "Power saver"
+msgstr "Energiesparen"
+
+msgid "Balanced"
+msgstr "Ausgewogen"
+
+msgid "Performance"
+msgstr "Leistung"
+
+msgid "CPU governor"
+msgstr "CPU-Governor"
+
+msgid "Could not switch the power profile"
+msgstr "Energieprofil konnte nicht gewechselt werden"
+
+msgid "Click the symbol to switch the power profile"
+msgstr "Klick aufs Symbol wechselt das Energieprofil"
+
+msgid "Power draw"
+msgstr "Verbrauch"
+
+msgid "Power draw on battery"
+msgstr "Verbrauch im Akkubetrieb"
+
+msgid "Show power draw on battery"
+msgstr "Verbrauch im Akkubetrieb anzeigen"
+
+msgid "Compact: only bars for CPU and RAM"
+msgstr "Kompakt: nur Balken für CPU und RAM"

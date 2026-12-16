@@ -5,6 +5,15 @@
 .lightmon-metric {
     spacing: 3px;
 }
+.lightmon-power-icon {
+    icon-size: 1.1em;
+}
+.lightmon-power-power-saver {
+    color: #27ae60;
+}
+.lightmon-power-performance {
+    color: #f67400;
+}
 .lightmon-bar-track {
     width: 4px;
     background-color: rgba(128, 128, 128, 0.35);
@@ -49,6 +58,14 @@
 .lightmon-tile-value {
     font-size: 1.3em;
     font-weight: bold;
+}
+.lightmon-spark {
+    height: 1.4em;
+    margin-top: 4px;
+}
+.lightmon-switch,
+.lightmon-switch-content {
+    spacing: 6px;
 }
 .lightmon-header {
     padding: 0 4px;
@@ -108,9 +125,22 @@
 .lightmon-button:hover {
     background-color: rgba(128, 128, 128, 0.25);
 }
+.lightmon-switch-button {
+    padding: 3px 4px;
+}
+.lightmon-switch-active {
+    background-color: rgba(61, 174, 233, 0.25);
+    border-color: #3daee9;
+}
 .lightmon-msg-ok {
     color: #27ae60;
 }
 .lightmon-msg-err {
     color: #da4453;
+}
+
+/* Rechtsklick-Menü */
+.lightmon-menu-title {
+    font-size: 0.9em;
+    color: rgba(160, 160, 160, 1);
 }

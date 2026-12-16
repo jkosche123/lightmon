@@ -3,7 +3,7 @@
 set -euo pipefail
 
 cd "$(dirname "$0")"
-VERSION="1.2"
+VERSION="1.3"
 PLUGIN_ID="local.lightmon"
 CINNAMON_UUID="lightmon@local"
 DIST="dist"
@@ -85,12 +85,13 @@ Architecture: all
 Maintainer: LightMon <noreply@localhost>
 Depends: cinnamon
 Recommends: gnome-system-monitor
+Suggests: power-profiles-daemon
 Section: x11
 Priority: optional
 Installed-Size: $(du -sk "$root/usr" | cut -f1)
 Description: Lightweight system monitor for the Cinnamon panel
  Shows CPU and RAM usage, CPU temperature, network rate and, on click, the
- top 10 processes. Reads /proc and /sys directly, without helper processes.
+ top 10 processes. Shows and switches the power profile. Reads /proc and /sys directly, without helper processes.
 EOF
     dpkg-deb --root-owner-group --build "$root" "$DIST/${name}_${VERSION}_all.deb" >/dev/null
 }
@@ -115,6 +116,7 @@ Architecture: all
 Maintainer: LightMon <noreply@localhost>
 Depends: $depends
 Recommends: plasma-systemmonitor
+Suggests: power-profiles-daemon
 Conflicts: $conflicts
 Replaces: $conflicts
 Section: kde
@@ -122,7 +124,7 @@ Priority: optional
 Installed-Size: $(du -sk "$root/usr" | cut -f1)
 Description: Lightweight system monitor for the Plasma $major panel
  Shows CPU and RAM usage, CPU temperature, network rate and, on click, the
- top 10 processes. Reads /proc and /sys directly, without ksystemstats.
+ top 10 processes. Shows and switches the power profile. Reads /proc and /sys directly, without ksystemstats.
 EOF
     dpkg-deb --root-owner-group --build "$root" "$DIST/${name}_${VERSION}_all.deb" >/dev/null
 }

@@ -5,14 +5,21 @@ Liest pro Takt einmal `/proc` und `/sys` – unter Plasma per `cat` ohne ksystem
 
 **Klick aufs Widget** öffnet ein Popup mit:
 
-- Kennzahlen: CPU (mit Load), RAM, Temperatur (mit Swap), Netz ↓/↑
+- Kennzahlen: CPU (mit Load), RAM, Temperatur (mit Swap), Netz ↓/↑, jeweils mit Verlaufskurve der letzten Minute
+- Umschalter für das Energieprofil
 - **Top-10-Prozesse** mit PID, Name, CPU und RAM, sortierbar per Klick auf „CPU“ bzw. „RAM“
   - CPU = aktueller Anteil an der Gesamt-CPU (alle Kerne) seit der letzten Messung, nicht der Durchschnitt seit Prozessstart
   - Maus über einer Zeile zeigt die vollständige Befehlszeile
   - Rechtsklick (Cinnamon: Klick) auf eine Zeile: *PID kopieren* oder *Beenden…* (SIGTERM, mit Bestätigung; fremde Prozesse scheitern mit „keine Berechtigung“)
 - Knopf *Systemüberwachung* öffnet plasma-systemmonitor bzw. unter Cinnamon gnome-system-monitor
 
-Die Prozessliste wird nur gelesen, solange das Popup offen ist – im Panel bleibt es bei einem `cat` pro Takt.
+**Energieprofil:** Das aktive Profil steht immer als Symbol im Panel (Blatt = Energiesparen, Halbkreis = Ausgewogen, Rakete = Leistung; grün, neutral bzw. orange) und mit Namen im Tooltip. **Linksklick aufs Symbol** schaltet reihum zum nächsten Profil, **Rechtsklick aufs Widget** bietet alle zur Auswahl. Voraussetzung ist der `power-profiles-daemon` (oder `tuned-ppd`); angeboten werden nur Profile, die der Rechner unterstützt. Ohne den Dienst zeigt LightMon nur den Namen des CPU-Governors an, denn den darf nur root ändern.
+
+**Akkubetrieb:** Neben dem Symbol steht der aktuelle Verbrauch in Watt, sofern der Akku ihn meldet (abschaltbar).
+
+**Kompakt:** In den Einstellungen lässt sich das Panel auf Balken, Temperatur und Symbol verkleinern; die Zahlen stehen dann im Tooltip.
+
+Die Prozessliste wird nur gelesen, solange das Popup offen ist – im Panel bleibt es bei einem `cat` pro Takt, unter Plasma plus einer D-Bus-Abfrage (`busctl`) für das Energieprofil.
 
 | Verzeichnis | Ziel |
 |---|---|
@@ -38,8 +45,8 @@ node --test
 **Jede Distribution (empfohlen):** `.plasmoid` über *Miniprogramme hinzufügen → Neue Miniprogramme holen → Aus lokaler Datei installieren*, oder:
 
 ```bash
-kpackagetool6 -t Plasma/Applet -i dist/lightmon-plasma6-1.2.plasmoid   # Plasma 6
-kpackagetool5 -t Plasma/Applet -i dist/lightmon-plasma5-1.2.plasmoid   # Plasma 5
+kpackagetool6 -t Plasma/Applet -i dist/lightmon-plasma6-1.3.plasmoid   # Plasma 6
+kpackagetool5 -t Plasma/Applet -i dist/lightmon-plasma5-1.3.plasmoid   # Plasma 5
 ```
 
 Update: `-u` statt `-i`.
@@ -47,7 +54,7 @@ Update: `-u` statt `-i`.
 **Debian / Ubuntu / KDE neon (systemweit):**
 
 ```bash
-sudo apt install ./dist/lightmon-plasma6_1.2_all.deb
+sudo apt install ./dist/lightmon-plasma6_1.3_all.deb
 ```
 
 **CachyOS / Arch (systemweit):**
@@ -61,13 +68,13 @@ Danach `plasmashell` neu starten (bzw. ab- und anmelden) und das Widget „Light
 **Linux Mint / Cinnamon:**
 
 ```bash
-sudo apt install ./dist/lightmon-cinnamon_1.2_all.deb
+sudo apt install ./dist/lightmon-cinnamon_1.3_all.deb
 ```
 
 oder ohne Root das Zip nach `~/.local/share/` entpacken (enthält Applet und Sprachdateien):
 
 ```bash
-unzip dist/lightmon-cinnamon-1.2.zip -d ~/.local/share/
+unzip dist/lightmon-cinnamon-1.3.zip -d ~/.local/share/
 ```
 
 Danach Rechtsklick aufs Panel → *Applets* → „LightMon“ hinzufügen. Einstellungen über Rechtsklick aufs Applet → *Konfigurieren*.

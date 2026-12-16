@@ -136,3 +136,62 @@ test("Cinnamon-Applet lädt parse.js trotz .pragma-Zeile", () => {
     const cur = C.parse(SNAPSHOT_2);
     assert.equal(C.topProcesses(C.parse(SNAPSHOT_1), cur, "cpu", 1, 4096)[0].name, "Web Content");
 });
+
+test("parse liest Energieprofil und Governor", () => {
+    assert.equal(P.parse(SNAPSHOT_1).powerProfile, "");
+    assert.equal(P.parse(SNAPSHOT_1).governor, "");
+    const r = P.parse(SNAPSHOT_1 + "\ns \"power-saver\"");
+    assert.equal(r.powerProfile, "power-saver");
+    assert.equal(r.temp, 55);
+    assert.equal(P.parse(SNAPSHOT_1 + "\nschedutil").governor, "schedutil");
+});
+
+test("parseProfiles liefert bekannte Profile in fester Reihenfolge", () => {
+    const out = "net.hadess.PowerProfiles aa{sv} 3 2 \"Profile\" s \"performance\" \"Driver\" s \"balanced\""
+        + " 2 \"Profile\" s \"power-saver\" 1 \"Profile\" s \"unknown\"";
+    assert.deepEqual(Array.from(P.parseProfiles(out)), ["power-saver", "performance"]);
+    assert.deepEqual(Array.from(P.parseProfiles("")), []);
+});
+
+test("Symbole sind in allen drei Versionen gleich und für jedes Profil vorhanden", () => {
+    for (const name of P.knownProfiles(["power-saver", "balanced", "performance"])) {
+        const read = dir => fs.readFileSync(path.join(__dirname, "..", dir, "icons", name + "-symbolic.svg"), "utf8");
+        const svg = read("plasma6/contents");
+        assert.equal(read("plasma5/contents"), svg);
+        assert.equal(read("cinnamon/lightmon@local"), svg);
+    }
+});
+
+test("parse liest die Entladeleistung aller Akkus", () => {
+    const bat = (name, status, rest) => "\nDEVTYPE=power_supply\nPOWER_SUPPLY_NAME=" + name
+        + "\nPOWER_SUPPLY_TYPE=Battery\nPOWER_SUPPLY_STATUS=" + status + "\n" + rest;
+    const watts = extra => P.parse(SNAPSHOT_1 + extra).watts;
+    assert.ok(isNaN(watts("")));
+    assert.ok(isNaN(watts(bat("BAT0", "Charging", "POWER_SUPPLY_POWER_NOW=9000000"))));
+    assert.ok(isNaN(watts(bat("BAT0", "Discharging", "POWER_SUPPLY_POWER_NOW=0"))));
+    assert.equal(watts(bat("BAT0", "Discharging", "POWER_SUPPLY_POWER_NOW=8400000")), 8.4);
+    assert.equal(watts(bat("BAT0", "Discharging", "POWER_SUPPLY_CURRENT_NOW=-1000000\nPOWER_SUPPLY_VOLTAGE_NOW=12000000")), 12);
+    assert.equal(watts(bat("BAT0", "Discharging", "POWER_SUPPLY_POWER_NOW=5000000")
+        + bat("BAT1", "Discharging", "POWER_SUPPLY_POWER_NOW=3000000")), 8);
+    const r = P.parse(SNAPSHOT_1 + bat("BAT0", "Discharging", "POWER_SUPPLY_POWER_NOW=8400000") + "\ns \"balanced\"");
+    assert.equal(r.temp, 55);
+    assert.equal(r.powerProfile, "balanced");
+    assert.equal(r.netRx, 1000);
+});
+
+test("historyAdd verwirft alte und ungültige Werte", () => {
+    let h = P.historyAdd([], 0, 10, 60);
+    h = P.historyAdd(h, 30, 20, 60);
+    h = P.historyAdd(h, 70, NaN, 60);
+    assert.deepEqual(Array.from(h, p => p.value), [20]);
+    h = P.historyAdd(h, 80, 30, 60);
+    assert.deepEqual(Array.from(h, p => p.value), [20, 30]);
+});
+
+test("sparkline skaliert auf 0 bis 1 und wächst mit großen Werten", () => {
+    const list = [{ time: 0, value: 0 }, { time: 30, value: 50 }, { time: 60, value: 100 }];
+    const xy = (...args) => Array.from(P.sparkline(...args), p => [p.x, p.y]);
+    assert.deepEqual(xy(list, 60, 60, 0, 100), [[0, 0], [0.5, 0.5], [1, 1]]);
+    assert.deepEqual(xy(list, 60, 60, 0, 50), [[0, 0], [0.5, 0.5], [1, 1]]);
+    assert.deepEqual(xy([{ time: 60, value: 20 }], 60, 60, 30, 100), [[1, 0]]);
+});

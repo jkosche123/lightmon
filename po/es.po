@@ -116,3 +116,36 @@ msgstr "Mostrar la velocidad de red"
 
 msgid "Show bars next to values"
 msgstr "Mostrar barras junto a los valores"
+
+msgid "Power profile"
+msgstr "Perfil de energía"
+
+msgid "Power saver"
+msgstr "Ahorro"
+
+msgid "Balanced"
+msgstr "Equilibrado"
+
+msgid "Performance"
+msgstr "Rendimiento"
+
+msgid "CPU governor"
+msgstr "Regulador de la CPU"
+
+msgid "Could not switch the power profile"
+msgstr "No se pudo cambiar el perfil de energía"
+
+msgid "Click the symbol to switch the power profile"
+msgstr "Clic en el símbolo para cambiar el perfil de energía"
+
+msgid "Power draw"
+msgstr "Consumo"
+
+msgid "Power draw on battery"
+msgstr "Consumo con batería"
+
+msgid "Show power draw on battery"
+msgstr "Mostrar el consumo con batería"
+
+msgid "Compact: only bars for CPU and RAM"
+msgstr "Compacto: solo barras para CPU y RAM"

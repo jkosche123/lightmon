@@ -30,6 +30,26 @@ PlasmoidItem {
     property real rxRate: 0
     property real txRate: 0
 
+    // Energieprofil des power-profiles-daemon
+    property bool powerProbed: false
+    property string powerService: ""
+    property var powerProfiles: []
+    property string powerProfile: ""
+    property string governor: ""
+
+    // Entladeleistung des Akkus, NaN am Netz oder ohne Akku
+    property string batteryFiles: ""
+    property real watts: NaN
+
+    // Verlauf für die Kurven im Popup
+    readonly property int historySpan: Math.max(60000, intervalMs * 20)
+    property var cpuHistory: []
+    property var memHistory: []
+    property var tempHistory: []
+    property var netHistory: []
+    readonly property string powerTarget: powerService + " /" + powerService.replace(/\./g, "/") + " " + powerService
+    readonly property string profileIcon: powerProfiles.indexOf(powerProfile) >= 0 ? profileIconFor(powerProfile) : ""
+
     // Prozessliste – wird nur gelesen, solange das Popup offen ist
     property string sortBy: "cpu"
     property var topProcs: []
@@ -44,6 +64,9 @@ PlasmoidItem {
 
     readonly property string statCommand: "cat /proc/stat /proc/meminfo /proc/loadavg /proc/net/dev"
         + (tempFile !== "" ? " " + tempFile : "")
+        + (Plasmoid.configuration.showPower && batteryFiles !== "" ? " " + batteryFiles : "")
+        + (powerProbed && powerService === "" ? " /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor" : "")
+        + (powerService !== "" ? "; busctl --system --timeout=2 get-property " + powerTarget + " ActiveProfile 2>/dev/null" : "")
         + (expanded ? "; cat /proc/[0-9]*/stat 2>/dev/null" : "")
 
     // Einmalig: Datei mit der CPU-Package-Temperatur (hwmon-Nummern ändern sich beim Booten) und Seitengröße
@@ -51,7 +74,42 @@ PlasmoidItem {
         + "case \"$(cat $h/name 2>/dev/null)\" in coretemp|k10temp|zenpower) T=$h/temp1_input; break;; esac; done; "
         + "if [ -z \"$T\" ]; then for z in /sys/class/thermal/thermal_zone*; do "
         + "[ \"$(cat $z/type 2>/dev/null)\" = x86_pkg_temp ] && { T=$z/temp; break; }; done; fi; "
-        + "echo \"$T\"; getconf PAGESIZE"
+        + "echo \"$T\"; getconf PAGESIZE; "
+        // Akkus des Rechners; scope=Device sind z. B. Mäuse und Kopfhörer
+        + "for b in /sys/class/power_supply/*; do [ \"$(cat $b/type 2>/dev/null)\" = Battery ] "
+        + "&& [ \"$(cat $b/scope 2>/dev/null)\" != Device ] && printf '%s ' $b/uevent; done"
+
+    readonly property string powerProbeCommand: "for s in org.freedesktop.UPower.PowerProfiles net.hadess.PowerProfiles; do "
+        + "p=$(busctl --system get-property $s /$(echo $s | tr . /) $s Profiles 2>/dev/null) && { echo \"$s $p\"; break; }; done"
+
+    PlasmaCore.ActionGroup {
+        id: profileGroup
+    }
+
+    component ProfileAction: PlasmaCore.Action {
+        property string profile
+        text: root.profileName(profile)
+        checkable: true
+        actionGroup: profileGroup
+        visible: root.powerProfiles.indexOf(profile) >= 0
+        onTriggered: root.setPowerProfile(profile)
+    }
+
+    // Überschrift, Profile, Trennlinie: die Gruppe hebt sich von den Plasma-Einträgen darunter ab
+    Plasmoid.contextualActions: [
+        PlasmaCore.Action {
+            text: i18n("Power profile")
+            enabled: false
+            visible: root.powerProfiles.length > 0
+        },
+        ProfileAction { id: saverAction; profile: "power-saver" },
+        ProfileAction { id: balancedAction; profile: "balanced" },
+        ProfileAction { id: performanceAction; profile: "performance" },
+        PlasmaCore.Action {
+            isSeparator: true
+            visible: root.powerProfiles.length > 0
+        }
+    ]
 
     preferredRepresentation: compactRepresentation
     fullRepresentation: FullView {
@@ -86,6 +144,7 @@ PlasmoidItem {
                 root.tempFile = (lines[0] || "").trim();
                 const ps = parseInt(lines[1], 10);
                 if (ps > 0) root.pageSize = ps;
+                root.batteryFiles = (lines[2] || "").trim();
                 poll.start();
                 root.sample();
             } else if (sourceName === root.statCommand) {
@@ -133,7 +192,12 @@ PlasmoidItem {
         onTriggered: root.killMessage = ""
     }
 
-    Component.onCompleted: exec.connectSource(probeCommand)
+    Component.onCompleted: {
+        exec.connectSource(probeCommand);
+        probePower();
+    }
+
+    onPowerProfileChanged: syncProfileMenu()
 
     function sample() {
         exec.connectSource(statCommand);
@@ -150,10 +214,17 @@ PlasmoidItem {
         swapUsedKb = cur.swapTotal - cur.swapFree;
         temp = cur.temp;
         load = cur.load;
+        powerProfile = cur.powerProfile;
+        governor = cur.governor;
+        watts = cur.watts;
+        tempHistory = Parse.historyAdd(tempHistory, now, temp, historySpan);
+        memHistory = Parse.historyAdd(memHistory, now, mem, historySpan);
         if (prev && now > prevTime) {
             const dt = (now - prevTime) / 1000;
             rxRate = Math.max(0, (cur.netRx - prev.netRx) / dt);
             txRate = Math.max(0, (cur.netTx - prev.netTx) / dt);
+            cpuHistory = Parse.historyAdd(cpuHistory, now, cpu, historySpan);
+            netHistory = Parse.historyAdd(netHistory, now, rxRate + txRate, historySpan);
         }
         if (expanded && cur.procs) {
             procPrev = procCur;
@@ -229,6 +300,70 @@ PlasmoidItem {
         });
     }
 
+    // Sucht den power-profiles-daemon (neuer oder alter D-Bus-Name); ohne ihn wird nur der Governor angezeigt
+    function probePower() {
+        aux.run(powerProbeCommand, data => {
+            const out = data["stdout"] || "";
+            const profiles = Parse.parseProfiles(out);
+            if (profiles.length > 0) {
+                powerService = out.split(" ")[0];
+                powerProfiles = profiles;
+            }
+            powerProbed = true;
+            sample();
+        });
+    }
+
+    function setPowerProfile(profile) {
+        if (powerProfiles.indexOf(profile) < 0) return;
+        aux.run("busctl --system set-property " + powerTarget + " ActiveProfile s " + profile, data => {
+            if (data["exit code"] === 0) powerProfile = profile;
+            else notify(i18n("Could not switch the power profile"), (data["stderr"] || "").trim());
+            syncProfileMenu();
+            sample();
+        });
+    }
+
+    function profileIconFor(profile) {
+        return Qt.resolvedUrl("../icons/" + profile + "-symbolic.svg");
+    }
+
+    function profileColor(profile) {
+        if (profile === "power-saver") return Kirigami.Theme.positiveTextColor;
+        if (profile === "performance") return Kirigami.Theme.neutralTextColor;
+        return Kirigami.Theme.textColor;
+    }
+
+    // Klick aufs Symbol: reihum zum nächsten Profil
+    function nextPowerProfile() {
+        const i = powerProfiles.indexOf(powerProfile);
+        setPowerProfile(powerProfiles[(i + 1) % powerProfiles.length]);
+    }
+
+    function profileName(profile) {
+        if (profile === "power-saver") return i18n("Power saver");
+        if (profile === "balanced") return i18n("Balanced");
+        if (profile === "performance") return i18n("Performance");
+        return profile;
+    }
+
+    // Markiert das aktive Profil im Rechtsklick-Menü, auch nach einem fehlgeschlagenen Wechsel
+    function syncProfileMenu() {
+        for (const action of [saverAction, balancedAction, performanceAction]) {
+            action.checked = action.profile === powerProfile;
+        }
+    }
+
+    function shellQuote(text) {
+        return "'" + text.replace(/'/g, "'\\''") + "'";
+    }
+
+    function notify(summary, body) {
+        aux.run("busctl --user -- call org.freedesktop.Notifications /org/freedesktop/Notifications"
+            + " org.freedesktop.Notifications Notify 'susssasa{sv}i' LightMon 0 dialog-error "
+            + shellQuote(summary) + " " + shellQuote(body) + " 0 0 -1", null);
+    }
+
     function launchMonitor() {
         aux.run("setsid plasma-systemmonitor >/dev/null 2>&1 &", null);
     }
@@ -254,11 +389,15 @@ PlasmoidItem {
         if (swapTotalKb > 0) rows.push([i18n("Swap"), Parse.formatBytes(swapUsedKb * 1024) + " / " + Parse.formatBytes(swapTotalKb * 1024)]);
         if (!isNaN(temp)) rows.push([i18n("Temperature"), temp.toFixed(0) + " °C"]);
         rows.push([i18n("Network"), "↓ " + Parse.formatRate(rxRate) + "  ↑ " + Parse.formatRate(txRate)]);
+        if (!isNaN(watts)) rows.push([i18n("Power draw"), watts.toFixed(1) + " W"]);
+        if (powerProfile) rows.push([i18n("Power profile"), profileName(powerProfile)]);
+        else if (governor) rows.push([i18n("CPU governor"), governor]);
         let html = "<table>";
         for (const row of rows) {
             html += "<tr><td><b>" + row[0] + "</b>&nbsp;&nbsp;</td><td>" + row[1] + "</td></tr>";
         }
-        return html + "</table><br><i>" + i18n("Click to show top processes") + "</i>";
+        return html + "</table><br><i>" + i18n("Click to show top processes")
+            + (profileIcon !== "" ? "<br>" + i18n("Click the symbol to switch the power profile") : "") + "</i>";
     }
 
     component Metric: RowLayout {
@@ -267,7 +406,7 @@ PlasmoidItem {
         spacing: Math.round(Kirigami.Units.smallSpacing / 2)
 
         Rectangle {
-            visible: Plasmoid.configuration.showBars
+            visible: Plasmoid.configuration.showBars || Plasmoid.configuration.compact
             Layout.preferredWidth: Math.max(3, Math.round(Kirigami.Units.smallSpacing * 1.2))
             Layout.preferredHeight: Math.round(valueText.implicitHeight * 0.9)
             color: Qt.rgba(Kirigami.Theme.textColor.r, Kirigami.Theme.textColor.g, Kirigami.Theme.textColor.b, 0.15)
@@ -283,6 +422,7 @@ PlasmoidItem {
         }
         PlasmaComponents3.Label {
             id: valueText
+            visible: !Plasmoid.configuration.compact
             text: label + " " + Math.round(value) + "%"
             Layout.minimumWidth: metrics.width
             font: Kirigami.Theme.smallFont
@@ -295,6 +435,7 @@ PlasmoidItem {
     }
 
     compactRepresentation: MouseArea {
+        id: compact
         Layout.minimumWidth: root.vertical ? -1 : grid.implicitWidth + Kirigami.Units.smallSpacing * 2
         Layout.minimumHeight: root.vertical ? grid.implicitHeight + Kirigami.Units.smallSpacing * 2 : -1
         Layout.preferredWidth: Layout.minimumWidth
@@ -323,6 +464,38 @@ PlasmoidItem {
             PlasmaComponents3.Label {
                 visible: Plasmoid.configuration.showNet
                 text: "↓" + Parse.formatRate(root.rxRate) + " ↑" + Parse.formatRate(root.txRate)
+                font: Kirigami.Theme.smallFont
+            }
+
+            // Aktives Energieprofil, ohne power-profiles-daemon der Name des CPU-Governors
+            Kirigami.Icon {
+                id: powerIcon
+                visible: root.profileIcon !== ""
+                source: root.profileIcon
+                isMask: true
+                color: root.profileColor(root.powerProfile)
+                Layout.preferredWidth: Math.round(powerLabel.implicitHeight)
+                Layout.preferredHeight: Layout.preferredWidth
+                Layout.alignment: Qt.AlignCenter
+
+                // Klickfläche größer als das Symbol: bis zum Nachbarn und über die ganze Panelhöhe bzw. -breite
+                MouseArea {
+                    anchors.centerIn: parent
+                    width: root.vertical ? compact.width : parent.width + Kirigami.Units.smallSpacing * 2
+                    height: root.vertical ? parent.height + Kirigami.Units.smallSpacing : compact.height
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: root.nextPowerProfile()
+                }
+            }
+            PlasmaComponents3.Label {
+                id: powerLabel
+                visible: root.profileIcon === "" && text !== ""
+                text: root.powerProfile || root.governor
+                font: Kirigami.Theme.smallFont
+            }
+            PlasmaComponents3.Label {
+                visible: !isNaN(root.watts)
+                text: root.watts.toFixed(1) + " W"
                 font: Kirigami.Theme.smallFont
             }
         }

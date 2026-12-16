@@ -1,14 +1,18 @@
 .pragma library
 
 // Parst die Ausgabe von: cat /proc/stat /proc/meminfo /proc/loadavg /proc/net/dev [TEMP_FILE]
+// und optional uevent-Dateien der Akkus, das Energieprofil (busctl) oder den CPU-Governor
 function parse(text) {
     var r = {
         cpuTotal: 0, cpuIdle: 0,
         memTotal: 0, memAvail: 0, swapTotal: 0, swapFree: 0,
         load: null, temp: NaN,
         netRx: 0, netTx: 0,
-        procs: null
+        procs: null,
+        powerProfile: "", governor: "",
+        watts: NaN
     };
+    var battery = null;
     var lines = text.split("\n");
     for (var i = 0; i < lines.length; i++) {
         var line = lines[i];
@@ -63,9 +67,54 @@ function parse(text) {
         }
         if (/^-?\d+$/.test(line)) {
             r.temp = Number(line) / 1000;
+            continue;
         }
+        // busctl get-property … ActiveProfile: s "balanced"
+        m = /^s "([a-z-]+)"$/.exec(line);
+        if (m) {
+            r.powerProfile = m[1];
+            continue;
+        }
+        // uevent eines Akkus; jeder Akku beginnt mit seinem Namen
+        m = /^POWER_SUPPLY_(NAME|STATUS|POWER_NOW|CURRENT_NOW|VOLTAGE_NOW)=(.*)$/.exec(line);
+        if (m) {
+            if (m[1] === "NAME") {
+                addBattery(r, battery);
+                battery = {};
+            }
+            if (battery) battery[m[1]] = m[2];
+            continue;
+        }
+        // scaling_governor: ein einzelnes Wort
+        if (/^[a-z]+$/.test(line)) r.governor = line;
     }
+    addBattery(r, battery);
     return r;
+}
+
+// Entladeleistung in Watt zu r.watts addieren; manche Akkus melden nur Strom und Spannung (µA, µV)
+function addBattery(r, battery) {
+    if (!battery || battery.STATUS !== "Discharging") return;
+    var watts = battery.POWER_NOW !== undefined
+        ? Math.abs(Number(battery.POWER_NOW)) / 1e6
+        : Math.abs(Number(battery.CURRENT_NOW) * Number(battery.VOLTAGE_NOW)) / 1e12;
+    if (watts > 0) r.watts = (isNaN(r.watts) ? 0 : r.watts) + watts;
+}
+
+// Bekannte Energieprofile, sparsamstes zuerst
+function knownProfiles(names) {
+    return ["power-saver", "balanced", "performance"].filter(function (name) {
+        return names.indexOf(name) >= 0;
+    });
+}
+
+// Profilnamen aus der busctl-Ausgabe der Eigenschaft "Profiles" des power-profiles-daemon
+function parseProfiles(text) {
+    var names = [];
+    var re = /"Profile" s "([^"]*)"/g;
+    var m;
+    while ((m = re.exec(text)) !== null) names.push(m[1]);
+    return knownProfiles(names);
 }
 
 // Prozent CPU-Last zwischen zwei Messungen
@@ -100,6 +149,24 @@ function topProcesses(prev, cur, sortBy, n, pageSize) {
         return cb - ca || b.mem - a.mem;
     });
     return list.slice(0, n);
+}
+
+// Neuer Verlauf mit dem zusätzlichen Wert; Werte, die älter als span sind, fallen heraus
+function historyAdd(list, time, value, span) {
+    var next = list.filter(function (p) { return p.time >= time - span && p.time < time; });
+    if (!isNaN(value)) next.push({ time: time, value: value });
+    return next;
+}
+
+// Verlauf als Punkte mit x und y von 0 bis 1 (rechts = jetzt, oben = top oder der größte Wert darüber)
+function sparkline(list, now, span, bottom, top) {
+    list.forEach(function (p) { top = Math.max(top, p.value); });
+    return list.map(function (p) {
+        return {
+            x: Math.max(0, Math.min(1, 1 - (now - p.time) / span)),
+            y: Math.max(0, (p.value - bottom) / (top - bottom))
+        };
+    });
 }
 
 function formatBytes(bytes) {

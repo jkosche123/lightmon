@@ -22,5 +22,15 @@
         "type": "switch",
         "default": true,
         "description": "Show bars next to values"
+    },
+    "compact": {
+        "type": "switch",
+        "default": false,
+        "description": "Compact: only bars for CPU and RAM"
+    },
+    "showPower": {
+        "type": "switch",
+        "default": true,
+        "description": "Show power draw on battery"
     }
 }

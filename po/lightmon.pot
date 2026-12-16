@@ -115,3 +115,36 @@ msgstr ""
 
 msgid "Show bars next to values"
 msgstr ""
+
+msgid "Power profile"
+msgstr ""
+
+msgid "Power saver"
+msgstr ""
+
+msgid "Balanced"
+msgstr ""
+
+msgid "Performance"
+msgstr ""
+
+msgid "CPU governor"
+msgstr ""
+
+msgid "Could not switch the power profile"
+msgstr ""
+
+msgid "Click the symbol to switch the power profile"
+msgstr ""
+
+msgid "Power draw"
+msgstr ""
+
+msgid "Power draw on battery"
+msgstr ""
+
+msgid "Show power draw on battery"
+msgstr ""
+
+msgid "Compact: only bars for CPU and RAM"
+msgstr ""

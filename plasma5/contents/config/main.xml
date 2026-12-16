@@ -16,5 +16,11 @@
         <entry name="showBars" type="Bool">
             <default>true</default>
         </entry>
+        <entry name="showPower" type="Bool">
+            <default>true</default>
+        </entry>
+        <entry name="compact" type="Bool">
+            <default>false</default>
+        </entry>
     </group>
 </kcfg>
