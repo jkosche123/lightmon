@@ -10,7 +10,7 @@
         "Icon": "utilities-system-monitor",
         "Category": "System Information",
         "License": "GPL-2.0+",
-        "Version": "1.3",
+        "Version": "1.4",
         "ServiceTypes": ["Plasma/Applet"]
     },
     "X-Plasma-API": "declarativeappletscript",

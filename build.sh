@@ -3,7 +3,7 @@
 set -euo pipefail
 
 cd "$(dirname "$0")"
-VERSION="1.3"
+VERSION="1.4"
 PLUGIN_ID="local.lightmon"
 CINNAMON_UUID="lightmon@local"
 DIST="dist"
@@ -14,6 +14,10 @@ for copy in plasma5/contents/code/parse.js "cinnamon/$CINNAMON_UUID/parse.js"; d
         exit 1
     fi
 done
+if ! cmp -s plasma5/contents/ui/LayoutEditor.qml plasma6/contents/ui/LayoutEditor.qml; then
+    echo "LayoutEditor.qml unterscheidet sich zwischen plasma5 und plasma6 – bitte angleichen" >&2
+    exit 1
+fi
 
 if command -v zip >/dev/null; then
     ZIPPER="zip"

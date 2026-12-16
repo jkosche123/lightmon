@@ -183,3 +183,86 @@ function formatBytes(bytes) {
 function formatRate(bytesPerSec) {
     return formatBytes(bytesPerSec) + "/s";
 }
+
+// Werte, die im Panel und im Popup stehen können, in der Standardreihenfolge
+var itemKeysInOrder = ["power", "cpu", "mem", "temp", "net", "watts", "procs"];
+
+function defaultItem(key, legacy) {
+    var old = legacy || {};
+    var panel = { net: old.net === true, temp: old.temp !== false, watts: old.watts !== false, procs: false };
+    return { key: key, panel: key in panel ? panel[key] : true, popup: key !== "watts" };
+}
+
+// Gespeicherte Anordnung (JSON-Text oder Liste) als vollständige Liste { key, panel, popup }.
+// Ist nichts gespeichert, gelten die Schalter showTemp, showNet und showPower aus Version 1.3 (legacy)
+function layoutItems(stored, legacy) {
+    var list = stored;
+    if (typeof stored === "string") {
+        try {
+            list = JSON.parse(stored);
+        } catch (e) {
+            list = [];
+        }
+    }
+    var items = [];
+    var seen = {};
+    for (var i = 0; list && i < list.length; i++) {
+        var key = list[i] ? list[i].key : "";
+        if (itemKeysInOrder.indexOf(key) < 0 || seen[key]) continue;
+        seen[key] = true;
+        items.push({ key: key, panel: key !== "procs" && list[i].panel === true, popup: list[i].popup === true });
+    }
+    itemKeysInOrder.forEach(function (k) {
+        if (!seen[k]) items.push(defaultItem(k, legacy));
+    });
+    // die Prozessliste steht im Popup immer unten
+    return items.filter(function (it) { return it.key !== "procs"; })
+        .concat(items.filter(function (it) { return it.key === "procs"; }));
+}
+
+// place: "panel" oder "popup"
+function itemKeys(items, place) {
+    return items.filter(function (it) { return it[place]; }).map(function (it) { return it.key; });
+}
+
+function moveItem(items, index, step) {
+    var next = items.slice();
+    var target = index + step;
+    if (target < 0 || target >= next.length || next[index].key === "procs" || next[target].key === "procs") return next;
+    next[index] = items[target];
+    next[target] = items[index];
+    return next;
+}
+
+function setItem(items, index, place, on) {
+    return items.map(function (it, i) {
+        var copy = { key: it.key, panel: it.panel, popup: it.popup };
+        if (i === index) copy[place] = on;
+        return copy;
+    });
+}
+
+function presetItems(legacy, wattsInPopup) {
+    return itemKeysInOrder.map(function (k) {
+        var it = defaultItem(k, legacy);
+        if (k === "watts") it.popup = wattsInPopup;
+        return it;
+    });
+}
+
+// Vorlagen für die Einstellungen; dieselben stehen in settings-schema.json der Cinnamon-Version
+var presets = [
+    { name: "standard", bars: true, compact: false, items: presetItems({}, false) },
+    { name: "compact", bars: true, compact: true, items: presetItems({}, false) },
+    { name: "text", bars: false, compact: false, items: presetItems({}, false) },
+    { name: "all", bars: true, compact: false, items: presetItems({ net: true }, true) }
+];
+
+// Name der Vorlage, die genau den aktuellen Einstellungen entspricht, sonst ""
+function presetName(items, bars, compact) {
+    for (var i = 0; i < presets.length; i++) {
+        var p = presets[i];
+        if (p.bars === bars && p.compact === compact && JSON.stringify(p.items) === JSON.stringify(items)) return p.name;
+    }
+    return "";
+}

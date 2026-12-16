@@ -26,14 +26,15 @@ function parsePo(rel) {
 function usedMessages() {
     const ids = new Set();
     for (const v of ["plasma5", "plasma6"]) {
-        for (const f of ["ui/main.qml", "ui/FullView.qml", "ui/configGeneral.qml", "config/config.qml"]) {
+        for (const f of ["ui/main.qml", "ui/FullView.qml", "ui/LayoutEditor.qml", "ui/configGeneral.qml", "config/config.qml"]) {
             for (const m of read(v + "/contents/" + f).matchAll(/\bi18n\(("(?:[^"\\]|\\.)*")/g)) ids.add(JSON.parse(m[1]));
         }
     }
     const applet = "cinnamon/lightmon@local/";
     for (const m of read(applet + "applet.js").matchAll(/\b_\(("(?:[^"\\]|\\.)*")/g)) ids.add(JSON.parse(m[1]));
+    for (const m of read(applet + "layout_editor.py").matchAll(/\b_\(("(?:[^"\\]|\\.)*")/g)) ids.add(JSON.parse(m[1]));
     for (const s of Object.values(json(applet + "settings-schema.json"))) {
-        ids.add(s.description);
+        if (s.description) ids.add(s.description);
         if (s.units) ids.add(s.units);
     }
     ids.add(json(applet + "metadata.json").description);

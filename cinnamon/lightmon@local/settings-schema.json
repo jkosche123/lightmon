@@ -8,15 +8,68 @@
         "units": "seconds",
         "description": "Refresh every"
     },
-    "showTemp": {
-        "type": "switch",
-        "default": true,
-        "description": "Show CPU temperature"
-    },
-    "showNet": {
-        "type": "switch",
-        "default": false,
-        "description": "Show network rate"
+    "layoutEditor": {
+        "type": "custom",
+        "file": "layout_editor.py",
+        "widget": "LayoutEditor",
+        "presets": [
+            {
+                "name": "standard",
+                "bars": true,
+                "compact": false,
+                "items": [
+                    { "key": "power", "panel": true, "popup": true },
+                    { "key": "cpu", "panel": true, "popup": true },
+                    { "key": "mem", "panel": true, "popup": true },
+                    { "key": "temp", "panel": true, "popup": true },
+                    { "key": "net", "panel": false, "popup": true },
+                    { "key": "watts", "panel": true, "popup": false },
+                    { "key": "procs", "panel": false, "popup": true }
+                ]
+            },
+            {
+                "name": "compact",
+                "bars": true,
+                "compact": true,
+                "items": [
+                    { "key": "power", "panel": true, "popup": true },
+                    { "key": "cpu", "panel": true, "popup": true },
+                    { "key": "mem", "panel": true, "popup": true },
+                    { "key": "temp", "panel": true, "popup": true },
+                    { "key": "net", "panel": false, "popup": true },
+                    { "key": "watts", "panel": true, "popup": false },
+                    { "key": "procs", "panel": false, "popup": true }
+                ]
+            },
+            {
+                "name": "text",
+                "bars": false,
+                "compact": false,
+                "items": [
+                    { "key": "power", "panel": true, "popup": true },
+                    { "key": "cpu", "panel": true, "popup": true },
+                    { "key": "mem", "panel": true, "popup": true },
+                    { "key": "temp", "panel": true, "popup": true },
+                    { "key": "net", "panel": false, "popup": true },
+                    { "key": "watts", "panel": true, "popup": false },
+                    { "key": "procs", "panel": false, "popup": true }
+                ]
+            },
+            {
+                "name": "all",
+                "bars": true,
+                "compact": false,
+                "items": [
+                    { "key": "power", "panel": true, "popup": true },
+                    { "key": "cpu", "panel": true, "popup": true },
+                    { "key": "mem", "panel": true, "popup": true },
+                    { "key": "temp", "panel": true, "popup": true },
+                    { "key": "net", "panel": true, "popup": true },
+                    { "key": "watts", "panel": true, "popup": true },
+                    { "key": "procs", "panel": false, "popup": true }
+                ]
+            }
+        ]
     },
     "showBars": {
         "type": "switch",
@@ -28,9 +81,20 @@
         "default": false,
         "description": "Compact: only bars for CPU and RAM"
     },
+    "items": {
+        "type": "generic",
+        "default": []
+    },
+    "showTemp": {
+        "type": "generic",
+        "default": true
+    },
+    "showNet": {
+        "type": "generic",
+        "default": false
+    },
     "showPower": {
-        "type": "switch",
-        "default": true,
-        "description": "Show power draw on battery"
+        "type": "generic",
+        "default": true
     }
 }

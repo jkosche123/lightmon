@@ -13,11 +13,19 @@ PlasmoidItem {
     readonly property int intervalMs: Math.max(1, Plasmoid.configuration.interval) * 1000
     readonly property bool vertical: Plasmoid.formFactor === PlasmaCore.Types.Vertical
     readonly property int topCount: 10
+    // Teure Abfragen laufen seltener als der Messtakt
+    readonly property int procIntervalMs: 4000
+    readonly property int powerIntervalMs: 10000
 
     property string tempFile: ""
     property int pageSize: 4096
     property var prev: null
     property double prevTime: 0
+    property double procTime: 0
+
+    // Tooltip-Text wird nur berechnet, solange die Maus über dem Widget ist
+    property bool hovered: false
+    property string tooltip: ""
 
     property real cpu: 0
     property real mem: 0
@@ -35,11 +43,22 @@ PlasmoidItem {
     property string powerService: ""
     property var powerProfiles: []
     property string powerProfile: ""
+    // zählt Wechsel, damit eine noch laufende Abfrage den neuen Wert nicht überschreibt
+    property int powerChanges: 0
     property string governor: ""
 
     // Entladeleistung des Akkus, NaN am Netz oder ohne Akku
     property string batteryFiles: ""
     property real watts: NaN
+
+    // Was im Panel und im Popup steht, in dieser Reihenfolge
+    readonly property var items: Parse.layoutItems(Plasmoid.configuration.items, {
+        temp: Plasmoid.configuration.showTemp, net: Plasmoid.configuration.showNet, watts: Plasmoid.configuration.showPower
+    })
+    readonly property var panelKeys: Parse.itemKeys(items, "panel")
+    readonly property var popupKeys: Parse.itemKeys(items, "popup")
+    readonly property bool showProcs: popupKeys.indexOf("procs") >= 0
+    readonly property bool showWatts: batteryFiles !== "" && (panelKeys.indexOf("watts") >= 0 || popupKeys.indexOf("watts") >= 0)
 
     // Verlauf für die Kurven im Popup
     readonly property int historySpan: Math.max(60000, intervalMs * 20)
@@ -47,6 +66,7 @@ PlasmoidItem {
     property var memHistory: []
     property var tempHistory: []
     property var netHistory: []
+    property var wattsHistory: []
     readonly property string powerTarget: powerService + " /" + powerService.replace(/\./g, "/") + " " + powerService
     readonly property string profileIcon: powerProfiles.indexOf(powerProfile) >= 0 ? profileIconFor(powerProfile) : ""
 
@@ -64,10 +84,8 @@ PlasmoidItem {
 
     readonly property string statCommand: "cat /proc/stat /proc/meminfo /proc/loadavg /proc/net/dev"
         + (tempFile !== "" ? " " + tempFile : "")
-        + (Plasmoid.configuration.showPower && batteryFiles !== "" ? " " + batteryFiles : "")
+        + (showWatts ? " " + batteryFiles : "")
         + (powerProbed && powerService === "" ? " /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor" : "")
-        + (powerService !== "" ? "; busctl --system --timeout=2 get-property " + powerTarget + " ActiveProfile 2>/dev/null" : "")
-        + (expanded ? "; cat /proc/[0-9]*/stat 2>/dev/null" : "")
 
     // Einmalig: Datei mit der CPU-Package-Temperatur (hwmon-Nummern ändern sich beim Booten) und Seitengröße
     readonly property string probeCommand: "T=; for h in /sys/class/hwmon/hwmon*; do "
@@ -117,11 +135,12 @@ PlasmoidItem {
     }
     toolTipMainText: i18n("System usage")
     toolTipTextFormat: Text.RichText
-    toolTipSubText: tooltipText()
+    toolTipSubText: tooltip
 
     onExpandedChanged: {
         if (root.expanded) {
-            sample();
+            sample(true);
+            queryPower();
             quickSample.start();
         } else {
             topProcs = [];
@@ -147,7 +166,7 @@ PlasmoidItem {
                 root.batteryFiles = (lines[2] || "").trim();
                 poll.start();
                 root.sample();
-            } else if (sourceName === root.statCommand) {
+            } else {
                 root.update(out);
             }
             disconnectSource(sourceName);
@@ -183,7 +202,14 @@ PlasmoidItem {
     Timer {
         id: quickSample
         interval: 700
-        onTriggered: root.sample()
+        onTriggered: root.sample(true)
+    }
+
+    Timer {
+        interval: root.powerIntervalMs
+        running: root.powerService !== ""
+        repeat: true
+        onTriggered: root.queryPower()
     }
 
     Timer {
@@ -198,9 +224,17 @@ PlasmoidItem {
     }
 
     onPowerProfileChanged: syncProfileMenu()
+    onHoveredChanged: refreshTooltip()
 
-    function sample() {
-        exec.connectSource(statCommand);
+    function sample(forceProcs) {
+        const now = Date.now();
+        const withProcs = expanded && showProcs && (forceProcs === true || now - procTime >= procIntervalMs - intervalMs / 2);
+        if (withProcs) procTime = now;
+        exec.connectSource(statCommand + (withProcs ? "; cat /proc/[0-9]*/stat 2>/dev/null" : ""));
+    }
+
+    function refreshTooltip() {
+        if (hovered) tooltip = tooltipText();
     }
 
     function update(out) {
@@ -214,11 +248,11 @@ PlasmoidItem {
         swapUsedKb = cur.swapTotal - cur.swapFree;
         temp = cur.temp;
         load = cur.load;
-        powerProfile = cur.powerProfile;
         governor = cur.governor;
         watts = cur.watts;
         tempHistory = Parse.historyAdd(tempHistory, now, temp, historySpan);
         memHistory = Parse.historyAdd(memHistory, now, mem, historySpan);
+        wattsHistory = Parse.historyAdd(wattsHistory, now, watts, historySpan);
         if (prev && now > prevTime) {
             const dt = (now - prevTime) / 1000;
             rxRate = Math.max(0, (cur.netRx - prev.netRx) / dt);
@@ -233,6 +267,7 @@ PlasmoidItem {
         }
         prev = cur;
         prevTime = now;
+        refreshTooltip();
     }
 
     function refreshTop() {
@@ -296,7 +331,7 @@ PlasmoidItem {
                 killMessage = i18n("“%1” (PID %2) ended", target.name, String(target.pid));
             }
             clearKillMessage.restart();
-            sample();
+            sample(true);
         });
     }
 
@@ -310,17 +345,29 @@ PlasmoidItem {
                 powerProfiles = profiles;
             }
             powerProbed = true;
-            sample();
+            if (powerService !== "") queryPower();
+            else sample();
+        });
+    }
+
+    function queryPower() {
+        if (powerService === "") return;
+        const changes = powerChanges;
+        aux.run("busctl --system --timeout=2 get-property " + powerTarget + " ActiveProfile", data => {
+            if (changes === powerChanges) powerProfile = Parse.parse(data["stdout"] || "").powerProfile;
+            refreshTooltip();
         });
     }
 
     function setPowerProfile(profile) {
         if (powerProfiles.indexOf(profile) < 0) return;
         aux.run("busctl --system set-property " + powerTarget + " ActiveProfile s " + profile, data => {
-            if (data["exit code"] === 0) powerProfile = profile;
-            else notify(i18n("Could not switch the power profile"), (data["stderr"] || "").trim());
+            if (data["exit code"] === 0) {
+                powerChanges++;
+                powerProfile = profile;
+            } else notify(i18n("Could not switch the power profile"), (data["stderr"] || "").trim());
             syncProfileMenu();
-            sample();
+            refreshTooltip();
         });
     }
 
@@ -403,6 +450,7 @@ PlasmoidItem {
     component Metric: RowLayout {
         property string label
         property real value: 0
+        readonly property bool wanted: true
         spacing: Math.round(Kirigami.Units.smallSpacing / 2)
 
         Rectangle {
@@ -434,14 +482,110 @@ PlasmoidItem {
         }
     }
 
+    // Text mit festem Platz für den längsten Wert, damit das Panel nicht bei jeder Messung die Breite ändert
+    component PanelText: Item {
+        property alias text: panelLabel.text
+        property alias color: panelLabel.color
+        property string widest
+        property bool wanted: true
+        implicitWidth: root.vertical ? panelLabel.implicitWidth : Math.max(panelLabel.implicitWidth, Math.ceil(widestMetrics.width))
+        implicitHeight: panelLabel.implicitHeight
+
+        PlasmaComponents3.Label {
+            id: panelLabel
+            anchors.verticalCenter: parent.verticalCenter
+            font: Kirigami.Theme.smallFont
+        }
+        TextMetrics {
+            id: widestMetrics
+            font: panelLabel.font
+            text: widest
+        }
+    }
+
     compactRepresentation: MouseArea {
         id: compact
+        hoverEnabled: true
+        onContainsMouseChanged: root.hovered = containsMouse
         Layout.minimumWidth: root.vertical ? -1 : grid.implicitWidth + Kirigami.Units.smallSpacing * 2
         Layout.minimumHeight: root.vertical ? grid.implicitHeight + Kirigami.Units.smallSpacing * 2 : -1
         Layout.preferredWidth: Layout.minimumWidth
         Layout.preferredHeight: Layout.minimumHeight
 
         onClicked: root.expanded = !root.expanded
+
+        readonly property var parts: ({
+            power: powerPart, cpu: cpuPart, mem: memPart, temp: tempPart, net: netPart, watts: wattsPart
+        })
+
+        Component {
+            id: cpuPart
+            Metric { label: "CPU"; value: root.cpu }
+        }
+        Component {
+            id: memPart
+            Metric { label: "RAM"; value: root.mem }
+        }
+        Component {
+            id: tempPart
+            PanelText {
+                wanted: !isNaN(root.temp)
+                text: Math.round(root.temp) + "°"
+                widest: "100°"
+                color: root.tempColor(root.temp)
+            }
+        }
+        Component {
+            id: netPart
+            PanelText {
+                text: "↓" + Parse.formatRate(root.rxRate) + (root.vertical ? "\n" : " ") + "↑" + Parse.formatRate(root.txRate)
+                widest: "↓999.9 MiB/s ↑999.9 MiB/s"
+            }
+        }
+        Component {
+            id: wattsPart
+            PanelText {
+                wanted: !isNaN(root.watts)
+                text: root.watts.toFixed(1) + " W"
+                widest: "99.9 W"
+            }
+        }
+        // Aktives Energieprofil, ohne power-profiles-daemon der Name des CPU-Governors
+        Component {
+            id: powerPart
+            Item {
+                id: power
+                readonly property bool hasIcon: root.profileIcon !== ""
+                readonly property bool wanted: hasIcon || powerLabel.text !== ""
+                implicitWidth: hasIcon ? powerIcon.width : powerLabel.implicitWidth
+                implicitHeight: powerLabel.implicitHeight
+
+                PlasmaComponents3.Label {
+                    id: powerLabel
+                    visible: !power.hasIcon
+                    text: root.powerProfile || root.governor
+                    font: Kirigami.Theme.smallFont
+                }
+                Kirigami.Icon {
+                    id: powerIcon
+                    visible: power.hasIcon
+                    source: root.profileIcon
+                    isMask: true
+                    color: root.profileColor(root.powerProfile)
+                    width: Math.round(powerLabel.implicitHeight)
+                    height: width
+
+                    // Klickfläche größer als das Symbol: bis zum Nachbarn und über die ganze Panelhöhe bzw. -breite
+                    MouseArea {
+                        anchors.centerIn: parent
+                        width: root.vertical ? compact.width : parent.width + Kirigami.Units.smallSpacing * 2
+                        height: root.vertical ? parent.height + Kirigami.Units.smallSpacing : compact.height
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: root.nextPowerProfile()
+                    }
+                }
+            }
+        }
 
         GridLayout {
             id: grid
@@ -452,51 +596,14 @@ PlasmoidItem {
             columnSpacing: Kirigami.Units.smallSpacing * 2
             rowSpacing: Kirigami.Units.smallSpacing
 
-            Metric { label: "CPU"; value: root.cpu }
-            Metric { label: "RAM"; value: root.mem }
-
-            PlasmaComponents3.Label {
-                visible: Plasmoid.configuration.showTemp && !isNaN(root.temp)
-                text: Math.round(root.temp) + "°"
-                color: root.tempColor(root.temp)
-                font: Kirigami.Theme.smallFont
-            }
-            PlasmaComponents3.Label {
-                visible: Plasmoid.configuration.showNet
-                text: "↓" + Parse.formatRate(root.rxRate) + " ↑" + Parse.formatRate(root.txRate)
-                font: Kirigami.Theme.smallFont
-            }
-
-            // Aktives Energieprofil, ohne power-profiles-daemon der Name des CPU-Governors
-            Kirigami.Icon {
-                id: powerIcon
-                visible: root.profileIcon !== ""
-                source: root.profileIcon
-                isMask: true
-                color: root.profileColor(root.powerProfile)
-                Layout.preferredWidth: Math.round(powerLabel.implicitHeight)
-                Layout.preferredHeight: Layout.preferredWidth
-                Layout.alignment: Qt.AlignCenter
-
-                // Klickfläche größer als das Symbol: bis zum Nachbarn und über die ganze Panelhöhe bzw. -breite
-                MouseArea {
-                    anchors.centerIn: parent
-                    width: root.vertical ? compact.width : parent.width + Kirigami.Units.smallSpacing * 2
-                    height: root.vertical ? parent.height + Kirigami.Units.smallSpacing : compact.height
-                    cursorShape: Qt.PointingHandCursor
-                    onClicked: root.nextPowerProfile()
+            Repeater {
+                model: root.panelKeys
+                delegate: Loader {
+                    required property string modelData
+                    sourceComponent: compact.parts[modelData]
+                    visible: item !== null && item.wanted
+                    Layout.alignment: Qt.AlignCenter
                 }
-            }
-            PlasmaComponents3.Label {
-                id: powerLabel
-                visible: root.profileIcon === "" && text !== ""
-                text: root.powerProfile || root.governor
-                font: Kirigami.Theme.smallFont
-            }
-            PlasmaComponents3.Label {
-                visible: !isNaN(root.watts)
-                text: root.watts.toFixed(1) + " W"
-                font: Kirigami.Theme.smallFont
             }
         }
     }

@@ -3,18 +3,36 @@ import QtQuick.Controls 2.15 as QQC2
 import org.kde.kirigami 2.20 as Kirigami
 
 Kirigami.FormLayout {
+    id: page
+
     property alias cfg_interval: intervalSpin.value
-    property alias cfg_showTemp: tempCheck.checked
-    property alias cfg_showNet: netCheck.checked
     property alias cfg_showBars: barsCheck.checked
-    property alias cfg_showPower: powerCheck.checked
     property alias cfg_compact: compactCheck.checked
+    property string cfg_items
+    // Schalter aus Version 1.3: gelten, solange keine Anordnung gespeichert ist
+    property bool cfg_showTemp
+    property bool cfg_showNet
+    property bool cfg_showPower
 
     QQC2.SpinBox {
         id: intervalSpin
         Kirigami.FormData.label: i18n("Interval (seconds):")
         from: 1
         to: 60
+    }
+    LayoutEditor {
+        Kirigami.FormData.label: i18n("What goes where:")
+        Kirigami.FormData.labelAlignment: Qt.AlignTop
+        stored: page.cfg_items
+        legacy: ({ temp: page.cfg_showTemp, net: page.cfg_showNet, watts: page.cfg_showPower })
+        bars: barsCheck.checked
+        compact: compactCheck.checked
+        onItemsEdited: json => page.cfg_items = json
+        onPresetPicked: preset => {
+            page.cfg_items = JSON.stringify(preset.items);
+            barsCheck.checked = preset.bars;
+            compactCheck.checked = preset.compact;
+        }
     }
     QQC2.CheckBox {
         id: barsCheck
@@ -25,17 +43,5 @@ Kirigami.FormLayout {
     QQC2.CheckBox {
         id: compactCheck
         text: i18n("Compact: only bars for CPU and RAM")
-    }
-    QQC2.CheckBox {
-        id: tempCheck
-        text: i18n("CPU temperature")
-    }
-    QQC2.CheckBox {
-        id: netCheck
-        text: i18n("Network ↓/↑")
-    }
-    QQC2.CheckBox {
-        id: powerCheck
-        text: i18n("Power draw on battery")
     }
 }

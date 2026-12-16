@@ -15,6 +15,8 @@ const Pango = imports.gi.Pango;
 const UUID = "lightmon@local";
 const TOP_COUNT = 10;
 const QUICK_SAMPLE_MS = 700;
+// Die Prozessliste ist teuer und wird seltener gelesen als der Messtakt
+const PROC_INTERVAL_S = 4;
 const MESSAGE_MS = 5000;
 const CLICK_MARGIN = 4;
 const GOVERNOR_FILE = "/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor";
@@ -70,7 +72,7 @@ function loadParse(dir) {
     const src = readText(dir + "/parse.js").replace(/^\.pragma library\s*/, "");
     return new Function(src
         + "\nreturn { parse: parse, cpuPercent: cpuPercent, topProcesses: topProcesses, knownProfiles: knownProfiles,"
-        + " historyAdd: historyAdd, sparkline: sparkline,"
+        + " historyAdd: historyAdd, sparkline: sparkline, layoutItems: layoutItems, itemKeys: itemKeys,"
         + " formatBytes: formatBytes, formatRate: formatRate };")();
 }
 
@@ -132,6 +134,19 @@ function equalWidths(box) {
     if (box.layout_manager) box.layout_manager.homogeneous = true;
 }
 
+// Setzt einen Text und reserviert Platz für den längsten Wert, damit das Panel nicht bei jeder Messung die Breite ändert
+function setStableText(label, text, widest) {
+    if (label._widest !== widest && label.get_stage()) {
+        label._widest = widest;
+        label.min_width_set = false;
+        if (widest) {
+            label.set_text(widest);
+            label.min_width = label.get_preferred_width(-1)[1];
+        }
+    }
+    label.set_text(text);
+}
+
 // Ein Wert im Panel: optional ein senkrechter Balken, dazu der Text
 class PanelMetric {
     constructor() {
@@ -148,8 +163,8 @@ class PanelMetric {
         this.actor.add_child(this.label);
     }
 
-    setText(text, visible) {
-        this.label.set_text(text);
+    setText(text, widest, visible) {
+        setStableText(this.label, text, widest);
         this.label.visible = visible;
     }
 
@@ -169,25 +184,23 @@ class LightMonApplet extends Applet.Applet {
         this.P = loadParse(metadata.path);
 
         this.interval = 2;
-        this.showTemp = true;
-        this.showNet = false;
         this.showBars = true;
-        this.showPower = true;
         this.compact = false;
+        this.storedItems = [];
         this.settings = new Settings.AppletSettings(this, metadata.uuid, instanceId);
         this.settings.bind("interval", "interval", () => this._restartTimer());
-        this.settings.bind("showTemp", "showTemp", () => this._updatePanel());
-        this.settings.bind("showNet", "showNet", () => this._updatePanel());
         this.settings.bind("showBars", "showBars", () => this._updatePanel());
-        this.settings.bind("showPower", "showPower", () => this.sample());
         this.settings.bind("compact", "compact", () => this._updatePanel());
+        this.settings.bind("items", "storedItems", () => this._onItemsChanged());
+        this._loadItems();
 
         this.tempFile = findTempFile();
         this.batteryFiles = findBatteryFiles();
-        this.history = { cpu: [], mem: [], temp: [], net: [] };
+        this.history = { cpu: [], mem: [], temp: [], net: [], watts: [] };
         this.pageSize = readPageSize();
         this.prev = null;
         this.prevTime = 0;
+        this.procTime = 0;
         this.procPrev = null;
         this.procBase = null;
         this.cur = null;
@@ -207,6 +220,7 @@ class LightMonApplet extends Applet.Applet {
         this.powerProxy = null;
         this.powerItems = [];
         this.powerProfiles = [];
+        this._applyItems();
         this._connectPower(0);
 
         this.sample();
@@ -221,19 +235,20 @@ class LightMonApplet extends Applet.Applet {
         this.memMetric = new PanelMetric();
         this.tempLabel = new St.Label({ y_align: Clutter.ActorAlign.CENTER });
         this.netLabel = new St.Label({ y_align: Clutter.ActorAlign.CENTER });
-        this.panelBox.add_child(this.cpuMetric.actor);
-        this.panelBox.add_child(this.memMetric.actor);
-        this.panelBox.add_child(this.tempLabel);
-        this.panelBox.add_child(this.netLabel);
         // Aktives Energieprofil, ohne power-profiles-daemon der Name des CPU-Governors
         this.powerIcon = new St.Icon({ style_class: "lightmon-power-icon", icon_type: St.IconType.SYMBOLIC,
             y_align: Clutter.ActorAlign.CENTER, visible: false });
         this.powerLabel = new St.Label({ y_align: Clutter.ActorAlign.CENTER, visible: false });
-        this.panelBox.add_child(this.powerIcon);
-        this.panelBox.add_child(this.powerLabel);
         this.wattsLabel = new St.Label({ y_align: Clutter.ActorAlign.CENTER, visible: false });
-        this.panelBox.add_child(this.wattsLabel);
+        this.panelParts = {
+            power: [this.powerIcon, this.powerLabel], cpu: [this.cpuMetric.actor], mem: [this.memMetric.actor],
+            temp: [this.tempLabel], net: [this.netLabel], watts: [this.wattsLabel]
+        };
+        for (const key in this.panelParts) {
+            for (const actor of this.panelParts[key]) this.panelBox.add_child(actor);
+        }
         this.actor.add_child(this.panelBox);
+        this.actor.connect("notify::hover", () => this._updateTooltip());
         this._applyOrientation(orientation);
     }
 
@@ -255,27 +270,36 @@ class LightMonApplet extends Applet.Applet {
         const v = this.values;
         const barHeight = Math.max(8, Math.round((this._panelHeight || 24) * 0.45));
         const prefix = this.vertical ? "" : ["CPU ", "RAM "];
-        this.cpuMetric.setText((prefix ? prefix[0] : "") + v.cpu.toFixed(0) + "%", !this.compact);
-        this.memMetric.setText((prefix ? prefix[1] : "") + v.mem.toFixed(0) + "%", !this.compact);
+        this.cpuMetric.setText((prefix ? prefix[0] : "") + v.cpu.toFixed(0) + "%", (prefix ? prefix[0] : "") + "100%", !this.compact);
+        this.memMetric.setText((prefix ? prefix[1] : "") + v.mem.toFixed(0) + "%", (prefix ? prefix[1] : "") + "100%", !this.compact);
         const showBars = this.compact || (this.showBars && !this.vertical);
         this.cpuMetric.setBar(v.cpu, barHeight, showBars);
         this.memMetric.setBar(v.mem, barHeight, showBars);
 
-        this.tempLabel.visible = this.showTemp && !isNaN(v.temp);
+        this.cpuMetric.actor.visible = !!this.inPanel.cpu;
+        this.memMetric.actor.visible = !!this.inPanel.mem;
+
+        this.tempLabel.visible = !!this.inPanel.temp && !isNaN(v.temp);
         if (this.tempLabel.visible) {
-            this.tempLabel.set_text(v.temp.toFixed(0) + "°");
+            setStableText(this.tempLabel, v.temp.toFixed(0) + "°", "100°");
             this.tempLabel.style_class = tempTextClass(v.temp);
         }
-        this.netLabel.visible = this.showNet;
-        if (this.showNet) {
+        this.netLabel.visible = !!this.inPanel.net;
+        if (this.inPanel.net) {
             const sep = this.vertical ? "\n" : " ";
-            this.netLabel.set_text("↓" + this.P.formatRate(v.rxRate) + sep + "↑" + this.P.formatRate(v.txRate));
+            setStableText(this.netLabel, "↓" + this.P.formatRate(v.rxRate) + sep + "↑" + this.P.formatRate(v.txRate),
+                this.vertical ? "" : "↓999.9 MiB/s ↑999.9 MiB/s");
         }
-        this.powerLabel.visible = !this.powerIcon.visible && !!(v.powerProfile || v.governor);
+        this.powerLabel.visible = !!this.inPanel.power && !this.powerIcon.visible && !!(v.powerProfile || v.governor);
         this.powerLabel.set_text(v.powerProfile || v.governor);
-        this.wattsLabel.visible = !isNaN(v.watts);
-        this.wattsLabel.set_text(v.watts.toFixed(1) + " W");
-        this.set_applet_tooltip(this._tooltipText());
+        this.wattsLabel.visible = !!this.inPanel.watts && !isNaN(v.watts);
+        setStableText(this.wattsLabel, v.watts.toFixed(1) + " W", "99.9 W");
+        this._updateTooltip();
+    }
+
+    // nur berechnen, solange die Maus über dem Applet ist
+    _updateTooltip() {
+        if (this.actor.hover) this.set_applet_tooltip(this._tooltipText());
     }
 
     _tooltipText() {
@@ -298,6 +322,65 @@ class LightMonApplet extends Applet.Applet {
         rows.push("", _("Click to show top processes"));
         if (this.powerIcon.visible) rows.push(_("Click the symbol to switch the power profile"));
         return rows.join("\n");
+    }
+
+    // ---------- Anordnung ----------
+
+    // Beim ersten Start und nach dem Zurücksetzen gilt der Standard mit den Schaltern aus Version 1.3
+    _loadItems() {
+        const stored = this.storedItems && this.storedItems.length > 0;
+        this.items = this.P.layoutItems(this.storedItems, {
+            temp: this.settings.getValue("showTemp"),
+            net: this.settings.getValue("showNet"),
+            watts: this.settings.getValue("showPower")
+        });
+        // vollständig eintragen, damit das Einstellungsfenster dieselbe Anordnung zeigt
+        if (!stored) this.settings.setValue("items", this.items);
+        this.inPanel = {};
+        for (const key of this.P.itemKeys(this.items, "panel")) this.inPanel[key] = true;
+        this.inPopup = {};
+        for (const key of this.P.itemKeys(this.items, "popup")) this.inPopup[key] = true;
+    }
+
+    _onItemsChanged() {
+        this._loadItems();
+        this._applyItems();
+        this.sample(true);
+    }
+
+    _applyItems() {
+        let index = 0;
+        for (const item of this.items) {
+            for (const actor of this.panelParts[item.key] || []) this.panelBox.set_child_at_index(actor, index++);
+        }
+        this._arrangeTiles();
+        this._updatePowerVisibility();
+        this.procBox.visible = !!this.inPopup.procs;
+        this.hintLabel.visible = !!this.inPopup.procs;
+    }
+
+    _updatePowerVisibility() {
+        const known = this.powerProfiles.indexOf(this.values.powerProfile) >= 0;
+        this.powerIcon.visible = !!this.inPanel.power && known;
+        this.powerTitle.visible = this.powerSwitch.visible = !!this.inPopup.power && this.powerProfiles.length > 0;
+    }
+
+    // Kacheln in der eingestellten Reihenfolge, ab fünf in zwei Zeilen zu je drei Plätzen
+    _arrangeTiles() {
+        const keys = this.P.itemKeys(this.items, "popup")
+            .filter(key => key in this.tiles && (key !== "watts" || this.batteryFiles.length > 0));
+        for (const key in this.tiles) {
+            const actor = this.tiles[key].actor;
+            if (actor.get_parent()) actor.get_parent().remove_child(actor);
+        }
+        const columns = keys.length > 4 ? 3 : Math.max(1, keys.length);
+        this.tileRows.forEach((row, i) => {
+            row.destroy_all_children();
+            const part = keys.slice(i * columns, (i + 1) * columns);
+            row.visible = part.length > 0;
+            for (const key of part) row.add_child(this.tiles[key].actor);
+            for (let n = part.length; part.length > 0 && n < columns; n++) row.add_child(new St.Widget({ x_expand: true }));
+        });
     }
 
     // ---------- Energieprofil ----------
@@ -335,13 +418,13 @@ class LightMonApplet extends Applet.Applet {
         const current = active ? active.unpack() : "";
         this.values.powerProfile = current;
         this.powerProfiles = available;
-        this.powerIcon.visible = available.indexOf(current) >= 0;
-        if (this.powerIcon.visible) {
+        if (available.indexOf(current) >= 0) {
             this.powerIcon.set_gicon(this._profileGicon(current));
             this.powerIcon.style_class = "lightmon-power-icon lightmon-power-" + current;
         }
         this._buildPowerMenu(available, current);
         this._buildPowerSwitch(available, current);
+        this._updatePowerVisibility();
         this._updatePanel();
     }
 
@@ -376,8 +459,6 @@ class LightMonApplet extends Applet.Applet {
 
     // Umschalter im Popup
     _buildPowerSwitch(available, current) {
-        this.powerTitle.visible = available.length > 0;
-        this.powerSwitch.visible = available.length > 0;
         this.powerSwitch.destroy_all_children();
         for (const profile of available) {
             const content = new St.BoxLayout({ style_class: "lightmon-switch-content" });
@@ -441,16 +522,17 @@ class LightMonApplet extends Applet.Applet {
         return parts.join("\n");
     }
 
-    sample() {
+    sample(forceProcs = false) {
         const files = ["/proc/stat", "/proc/meminfo", "/proc/loadavg", "/proc/net/dev"];
-        if (this.showTemp && this.tempFile) files.push(this.tempFile);
-        if (this.showPower) files.push(...this.batteryFiles);
+        if (this.tempFile) files.push(this.tempFile);
+        if (this.inPanel.watts || this.inPopup.watts) files.push(...this.batteryFiles);
         let text = files.map(readText).join("\n");
-        const withProcs = this.menu && this.menu.isOpen;
+        const menuOpen = this.menu && this.menu.isOpen;
+        const now = GLib.get_monotonic_time() / 1e6;
+        const withProcs = menuOpen && this.inPopup.procs && (forceProcs || now - this.procTime >= PROC_INTERVAL_S - this.interval / 2);
         if (withProcs) text += "\n" + this._readProcs();
 
         const cur = this.P.parse(text);
-        const now = GLib.get_monotonic_time() / 1e6;
         const v = this.values;
         v.cpu = this.P.cpuPercent(this.prev, cur);
         v.memTotalKb = cur.memTotal;
@@ -463,6 +545,7 @@ class LightMonApplet extends Applet.Applet {
         v.watts = cur.watts;
         this._remember("mem", now, v.mem);
         this._remember("temp", now, v.temp);
+        this._remember("watts", now, v.watts);
         v.governor = v.powerProfile ? "" : readText(GOVERNOR_FILE).trim();
         if (this.prev && now > this.prevTime) {
             const dt = now - this.prevTime;
@@ -478,10 +561,11 @@ class LightMonApplet extends Applet.Applet {
             this.procBase = this.procPrev;
             this.topProcs = this.P.topProcesses(this.procBase, cur, this.sortBy, TOP_COUNT, this.pageSize);
             this.procPrev = cur;
+            this.procTime = now;
+            this.cur = cur;
         }
-        this.cur = cur;
         this._updatePanel();
-        if (withProcs) this._updateMenu();
+        if (menuOpen) this._updateMenu();
     }
 
     // Verlauf der letzten Minute, bei langen Intervallen entsprechend länger
@@ -523,12 +607,16 @@ class LightMonApplet extends Applet.Applet {
         this.menu.addMenuItem(item);
 
         // Kennzahlen
-        const tiles = new St.BoxLayout({ style_class: "lightmon-tiles", x_expand: true });
-        equalWidths(tiles);
+        this.tileRows = [0, 1].map(() => {
+            const row = new St.BoxLayout({ style_class: "lightmon-tiles", x_expand: true });
+            equalWidths(row);
+            box.add_child(row);
+            return row;
+        });
         this.tiles = {};
-        const titles = { cpu: "CPU", mem: "RAM", temp: _("Temperature"), net: _("Network") };
+        const titles = { cpu: "CPU", mem: "RAM", temp: _("Temperature"), net: _("Network"), watts: _("Power draw") };
         // Skala der Verlaufskurven; beim Netz mindestens 100 KiB/s, damit Grundrauschen flach bleibt
-        const ranges = { cpu: [0, 100], mem: [0, 100], temp: [30, 100], net: [0, 102400] };
+        const ranges = { cpu: [0, 100], mem: [0, 100], temp: [30, 100], net: [0, 102400], watts: [0, 20] };
         for (const key in titles) {
             const tile = new St.BoxLayout({ vertical: true, style_class: "lightmon-tile", x_expand: true });
             const title = new St.Label({ text: titles[key], style_class: "lightmon-tile-title lightmon-dim" });
@@ -540,16 +628,17 @@ class LightMonApplet extends Applet.Applet {
             const spark = new St.DrawingArea({ style_class: "lightmon-spark", x_expand: true });
             spark.connect("repaint", area => this._drawSpark(area, key, ranges[key][0], ranges[key][1]));
             tile.add_child(spark);
-            tiles.add_child(tile);
-            this.tiles[key] = { value: value, sub: sub, spark: spark };
+            this.tiles[key] = { actor: tile, value: value, sub: sub, spark: spark };
         }
-        box.add_child(tiles);
 
         this.powerTitle = new St.Label({ text: _("Power profile"), style_class: "lightmon-small lightmon-dim", visible: false });
         this.powerSwitch = new St.BoxLayout({ style_class: "lightmon-switch", x_expand: true, visible: false });
         equalWidths(this.powerSwitch);
         box.add_child(this.powerTitle);
         box.add_child(this.powerSwitch);
+
+        this.procBox = new St.BoxLayout({ vertical: true, style_class: "lightmon-procs", x_expand: true });
+        box.add_child(this.procBox);
 
         // Tabellenkopf
         const header = new St.BoxLayout({ style_class: "lightmon-header", x_expand: true });
@@ -559,17 +648,17 @@ class LightMonApplet extends Applet.Applet {
         this.sortMem = this._sortButton("RAM", "mem", "lightmon-col-mem");
         header.add_child(this.sortCpu);
         header.add_child(this.sortMem);
-        box.add_child(header);
+        this.procBox.add_child(header);
 
         this.emptyLabel = new St.Label({ text: _("Reading processes…"), style_class: "lightmon-small lightmon-dim" });
-        box.add_child(this.emptyLabel);
+        this.procBox.add_child(this.emptyLabel);
 
         // Zeilen werden einmal angelegt und danach nur befüllt, damit Hover und Tooltip stabil bleiben
         this.rows = [];
         for (let i = 0; i < TOP_COUNT; i++) {
             const row = this._createRow();
             this.rows.push(row);
-            box.add_child(row.actor);
+            this.procBox.add_child(row.actor);
         }
 
         // Aktionsleiste für die gewählte Zeile
@@ -586,18 +675,19 @@ class LightMonApplet extends Applet.Applet {
         }
         this.actionBar.add_child(this.actionLabel);
         this.actionBar.add_child(buttons);
-        box.add_child(this.actionBar);
+        this.procBox.add_child(this.actionBar);
 
         this.messageLabel = ellipsize(new St.Label({ visible: false }));
         box.add_child(this.messageLabel);
 
         const footer = new St.BoxLayout({ x_expand: true });
-        footer.add_child(new St.Label({
+        this.hintLabel = ellipsize(new St.Label({
             text: _("Click a row: copy PID / end process"),
             style_class: "lightmon-small lightmon-dim",
             x_expand: true,
             y_align: Clutter.ActorAlign.CENTER
         }));
+        footer.add_child(this.hintLabel);
         footer.add_child(this._button(_("System Monitor"), () => this._launchMonitor()));
         box.add_child(footer);
     }
@@ -664,12 +754,12 @@ class LightMonApplet extends Applet.Applet {
             this.cmdlines = {};
             this._clearSelection();
             this._updateMenu();
-            this.sample();
+            this.sample(true);
             // zweite Messung kurz danach, damit CPU-Werte nicht erst nach einem vollen Takt erscheinen
             if (this.quickId) GLib.source_remove(this.quickId);
             this.quickId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, QUICK_SAMPLE_MS, () => {
                 this.quickId = 0;
-                if (this.menu.isOpen) this.sample();
+                if (this.menu.isOpen) this.sample(true);
                 return GLib.SOURCE_REMOVE;
             });
         } else {
@@ -698,6 +788,7 @@ class LightMonApplet extends Applet.Applet {
         this.tiles.temp.sub.set_text(v.swapTotalKb > 0 ? _("Swap %1", P.formatBytes(v.swapUsedKb * 1024)) : "");
         this.tiles.net.value.set_text("↓ " + P.formatRate(v.rxRate));
         this.tiles.net.sub.set_text("↑ " + P.formatRate(v.txRate));
+        this.tiles.watts.value.set_text(isNaN(v.watts) ? "–" : v.watts.toFixed(1) + " W");
         for (const key in this.tiles) this.tiles[key].spark.queue_repaint();
 
         for (const b of [this.sortCpu, this.sortMem]) {
@@ -812,7 +903,7 @@ class LightMonApplet extends Applet.Applet {
                 : _("Could not end “%1”", s.name), true);
         }
         this._clearSelection();
-        this.sample();
+        this.sample(true);
     }
 
     _showMessage(text, isError) {

@@ -108,12 +108,6 @@ msgstr "Actualizar cada"
 msgid "seconds"
 msgstr "segundos"
 
-msgid "Show CPU temperature"
-msgstr "Mostrar la temperatura de la CPU"
-
-msgid "Show network rate"
-msgstr "Mostrar la velocidad de red"
-
 msgid "Show bars next to values"
 msgstr "Mostrar barras junto a los valores"
 
@@ -144,8 +138,41 @@ msgstr "Consumo"
 msgid "Power draw on battery"
 msgstr "Consumo con batería"
 
-msgid "Show power draw on battery"
-msgstr "Mostrar el consumo con batería"
-
 msgid "Compact: only bars for CPU and RAM"
 msgstr "Compacto: solo barras para CPU y RAM"
+
+msgid "What goes where:"
+msgstr "Qué va dónde:"
+
+msgid "Standard"
+msgstr "Estándar"
+
+msgid "Compact"
+msgstr "Compacto"
+
+msgid "Text only"
+msgstr "Solo texto"
+
+msgid "Everything"
+msgstr "Todo"
+
+msgid "Value"
+msgstr "Valor"
+
+msgid "Panel"
+msgstr "Panel"
+
+msgid "Popup"
+msgstr "Ventana"
+
+msgid "Order"
+msgstr "Orden"
+
+msgid "Move up"
+msgstr "Subir"
+
+msgid "Move down"
+msgstr "Bajar"
+
+msgid "Top 10 processes"
+msgstr "10 procesos principales"

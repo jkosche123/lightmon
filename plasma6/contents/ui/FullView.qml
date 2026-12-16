@@ -51,14 +51,19 @@ ColumnLayout {
     }
 
     function spark(history, bottom, top) {
+        // das Popup bleibt nach dem Schließen geladen; dann nichts zeichnen
+        if (!lm.expanded) return [];
         return Parse.sparkline(history, history.length ? history[history.length - 1].time : 0, lm.historySpan, bottom, top);
     }
 
     component Tile: Rectangle {
+        id: tile
         property string title
         property string value
         property string sub
-        property alias points: sparkCanvas.points
+        // längster möglicher Wert: die Schrift wird einmal passend verkleinert und springt danach nicht
+        property string widest
+        property var points: []
         Layout.fillWidth: true
         Layout.preferredWidth: 1
         implicitHeight: tileCol.implicitHeight + Kirigami.Units.smallSpacing * 2
@@ -77,8 +82,18 @@ ColumnLayout {
             }
             PlasmaComponents3.Label {
                 text: value
-                font.pointSize: Kirigami.Theme.defaultFont.pointSize * 1.3
+                font.pointSize: valueMetrics.font.pointSize * Math.min(1, tileCol.width / Math.max(1, valueMetrics.width + 2))
                 font.weight: Font.DemiBold
+                verticalAlignment: Text.AlignVCenter
+                elide: Text.ElideRight
+                Layout.fillWidth: true
+                Layout.preferredHeight: Math.ceil(valueMetrics.height)
+                TextMetrics {
+                    id: valueMetrics
+                    font.pointSize: Kirigami.Theme.defaultFont.pointSize * 1.3
+                    font.weight: Font.DemiBold
+                    text: widest
+                }
             }
             PlasmaComponents3.Label {
                 text: sub
@@ -88,7 +103,7 @@ ColumnLayout {
                 Layout.fillWidth: true
             }
             Spark {
-                id: sparkCanvas
+                points: tile.points
                 Layout.fillWidth: true
                 Layout.topMargin: Kirigami.Units.smallSpacing
                 Layout.preferredHeight: Math.round(Kirigami.Units.gridUnit * 1.2)
@@ -111,34 +126,58 @@ ColumnLayout {
         }
     }
 
-    RowLayout {
-        Layout.fillWidth: true
-        spacing: Kirigami.Units.smallSpacing
+    // Kacheln in der eingestellten Reihenfolge, ab fünf in zwei Zeilen
+    readonly property var tileKeys: lm.popupKeys.filter(key => key !== "power" && key !== "procs"
+        && (key !== "watts" || lm.batteryFiles !== ""))
 
-        Tile {
-            title: "CPU"
-            value: Math.round(view.lm.cpu) + " %"
-            sub: view.lm.load ? i18n("Load %1", view.lm.load[0].toFixed(2)) : ""
-            points: view.spark(view.lm.cpuHistory, 0, 100)
-        }
-        Tile {
-            title: "RAM"
-            value: Math.round(view.lm.mem) + " %"
-            sub: Parse.formatBytes(view.lm.memUsedKb * 1024) + " / " + Parse.formatBytes(view.lm.memTotalKb * 1024)
-            points: view.spark(view.lm.memHistory, 0, 100)
-        }
-        Tile {
-            title: i18n("Temperature")
-            value: isNaN(view.lm.temp) ? "–" : Math.round(view.lm.temp) + "°"
-            sub: view.lm.swapTotalKb > 0 ? i18n("Swap %1", Parse.formatBytes(view.lm.swapUsedKb * 1024)) : ""
-            points: view.spark(view.lm.tempHistory, 30, 100)
-        }
-        Tile {
-            title: i18n("Network")
-            value: "↓ " + Parse.formatRate(view.lm.rxRate)
-            sub: "↑ " + Parse.formatRate(view.lm.txRate)
-            // mindestens 100 KiB/s als Skala, damit Grundrauschen flach bleibt
-            points: view.spark(view.lm.netHistory, 0, 102400)
+    function tileTitle(key) {
+        if (key === "temp") return i18n("Temperature");
+        if (key === "net") return i18n("Network");
+        if (key === "watts") return i18n("Power draw");
+        return key === "cpu" ? "CPU" : "RAM";
+    }
+
+    function tileValue(key) {
+        if (key === "cpu") return Math.round(lm.cpu) + " %";
+        if (key === "mem") return Math.round(lm.mem) + " %";
+        if (key === "temp") return isNaN(lm.temp) ? "–" : Math.round(lm.temp) + "°";
+        if (key === "net") return "↓ " + Parse.formatRate(lm.rxRate);
+        return isNaN(lm.watts) ? "–" : lm.watts.toFixed(1) + " W";
+    }
+
+    function tileSub(key) {
+        if (key === "cpu") return lm.load ? i18n("Load %1", lm.load[0].toFixed(2)) : "";
+        if (key === "mem") return Parse.formatBytes(lm.memUsedKb * 1024) + " / " + Parse.formatBytes(lm.memTotalKb * 1024);
+        if (key === "temp") return lm.swapTotalKb > 0 ? i18n("Swap %1", Parse.formatBytes(lm.swapUsedKb * 1024)) : "";
+        return key === "net" ? "↑ " + Parse.formatRate(lm.txRate) : "";
+    }
+
+    function tilePoints(key) {
+        if (key === "cpu") return spark(lm.cpuHistory, 0, 100);
+        if (key === "mem") return spark(lm.memHistory, 0, 100);
+        if (key === "temp") return spark(lm.tempHistory, 30, 100);
+        // mindestens 100 KiB/s als Skala, damit Grundrauschen flach bleibt
+        if (key === "net") return spark(lm.netHistory, 0, 102400);
+        return spark(lm.wattsHistory, 0, 20);
+    }
+
+    GridLayout {
+        visible: view.tileKeys.length > 0
+        columns: view.tileKeys.length > 4 ? 3 : Math.max(1, view.tileKeys.length)
+        Layout.fillWidth: true
+        columnSpacing: Kirigami.Units.smallSpacing
+        rowSpacing: Kirigami.Units.smallSpacing
+
+        Repeater {
+            model: view.tileKeys
+            delegate: Tile {
+                required property string modelData
+                title: view.tileTitle(modelData)
+                value: view.tileValue(modelData)
+                widest: modelData === "net" ? "↓ 999.9 KiB/s" : "100 %"
+                sub: view.tileSub(modelData)
+                points: view.tilePoints(modelData)
+            }
         }
     }
 
@@ -151,7 +190,7 @@ ColumnLayout {
     }
     RowLayout {
         id: profileSwitch
-        visible: view.lm.powerProfiles.length > 0
+        visible: view.lm.powerProfiles.length > 0 && view.lm.popupKeys.indexOf("power") >= 0
         Layout.fillWidth: true
         spacing: Kirigami.Units.smallSpacing
 
@@ -204,6 +243,7 @@ ColumnLayout {
 
     // Kopfzeile der Prozessliste
     RowLayout {
+        visible: view.lm.showProcs
         Layout.fillWidth: true
         Layout.topMargin: Kirigami.Units.smallSpacing
         Layout.leftMargin: Kirigami.Units.smallSpacing
@@ -225,6 +265,7 @@ ColumnLayout {
     }
 
     Rectangle {
+        visible: view.lm.showProcs
         Layout.fillWidth: true
         implicitHeight: 1
         color: Qt.rgba(Kirigami.Theme.textColor.r, Kirigami.Theme.textColor.g, Kirigami.Theme.textColor.b, 0.15)
@@ -245,7 +286,7 @@ ColumnLayout {
     }
 
     PlasmaComponents3.Label {
-        visible: view.lm.topProcs.length === 0
+        visible: view.lm.showProcs && view.lm.topProcs.length === 0
         text: i18n("Reading processes…")
         opacity: 0.7
         Layout.alignment: Qt.AlignHCenter
@@ -450,7 +491,7 @@ ColumnLayout {
         Layout.topMargin: Kirigami.Units.smallSpacing
 
         PlasmaComponents3.Label {
-            text: i18n("Right-click a row: copy PID / end process")
+            text: view.lm.showProcs ? i18n("Right-click a row: copy PID / end process") : ""
             font.pointSize: view.smallPointSize
             opacity: 0.7
             elide: Text.ElideRight

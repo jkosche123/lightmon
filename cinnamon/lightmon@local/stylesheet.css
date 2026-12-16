@@ -40,6 +40,9 @@
     width: 32em;
     spacing: 6px;
 }
+.lightmon-procs {
+    spacing: 6px;
+}
 .lightmon-tiles {
     spacing: 6px;
 }

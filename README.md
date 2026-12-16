@@ -17,9 +17,9 @@ Liest pro Takt einmal `/proc` und `/sys` – unter Plasma per `cat` ohne ksystem
 
 **Akkubetrieb:** Neben dem Symbol steht der aktuelle Verbrauch in Watt, sofern der Akku ihn meldet (abschaltbar).
 
-**Kompakt:** In den Einstellungen lässt sich das Panel auf Balken, Temperatur und Symbol verkleinern; die Zahlen stehen dann im Tooltip.
+**Was wohin:** In den Einstellungen legst du fest, welche Werte im Panel und im Popup stehen und in welcher Reihenfolge. Vier Vorlagen gibt es zum Anklicken – „Standard“, „Kompakt“ (nur Balken, Temperatur und Symbol; die Zahlen stehen im Tooltip), „Nur Text“ und „Alles“ –, darunter lässt sich jeder Wert einzeln ein- und ausschalten und verschieben. Im Popup gilt die Reihenfolge für die Kacheln, die Prozessliste steht immer unten. Jeder Wert hat einen festen Platz, damit im Panel nichts springt.
 
-Die Prozessliste wird nur gelesen, solange das Popup offen ist – im Panel bleibt es bei einem `cat` pro Takt, unter Plasma plus einer D-Bus-Abfrage (`busctl`) für das Energieprofil.
+Die Prozessliste wird nur gelesen, solange das Popup offen ist, und auch dann nur etwa alle 4 Sekunden – im Panel bleibt es unter Plasma bei einem `cat` pro Takt. Das Energieprofil fragt Plasma alle 10 Sekunden per `busctl` ab (und sofort beim Öffnen des Popups), Cinnamon wird vom Dienst benachrichtigt.
 
 | Verzeichnis | Ziel |
 |---|---|
@@ -45,8 +45,8 @@ node --test
 **Jede Distribution (empfohlen):** `.plasmoid` über *Miniprogramme hinzufügen → Neue Miniprogramme holen → Aus lokaler Datei installieren*, oder:
 
 ```bash
-kpackagetool6 -t Plasma/Applet -i dist/lightmon-plasma6-1.3.plasmoid   # Plasma 6
-kpackagetool5 -t Plasma/Applet -i dist/lightmon-plasma5-1.3.plasmoid   # Plasma 5
+kpackagetool6 -t Plasma/Applet -i dist/lightmon-plasma6-1.4.plasmoid   # Plasma 6
+kpackagetool5 -t Plasma/Applet -i dist/lightmon-plasma5-1.4.plasmoid   # Plasma 5
 ```
 
 Update: `-u` statt `-i`.
@@ -54,7 +54,7 @@ Update: `-u` statt `-i`.
 **Debian / Ubuntu / KDE neon (systemweit):**
 
 ```bash
-sudo apt install ./dist/lightmon-plasma6_1.3_all.deb
+sudo apt install ./dist/lightmon-plasma6_1.4_all.deb
 ```
 
 **CachyOS / Arch (systemweit):**
@@ -68,13 +68,13 @@ Danach `plasmashell` neu starten (bzw. ab- und anmelden) und das Widget „Light
 **Linux Mint / Cinnamon:**
 
 ```bash
-sudo apt install ./dist/lightmon-cinnamon_1.3_all.deb
+sudo apt install ./dist/lightmon-cinnamon_1.4_all.deb
 ```
 
 oder ohne Root das Zip nach `~/.local/share/` entpacken (enthält Applet und Sprachdateien):
 
 ```bash
-unzip dist/lightmon-cinnamon-1.3.zip -d ~/.local/share/
+unzip dist/lightmon-cinnamon-1.4.zip -d ~/.local/share/
 ```
 
 Danach Rechtsklick aufs Panel → *Applets* → „LightMon“ hinzufügen. Einstellungen über Rechtsklick aufs Applet → *Konfigurieren*.

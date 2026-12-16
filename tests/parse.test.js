@@ -195,3 +195,53 @@ test("sparkline skaliert auf 0 bis 1 und wächst mit großen Werten", () => {
     assert.deepEqual(xy(list, 60, 60, 0, 50), [[0, 0], [0.5, 0.5], [1, 1]]);
     assert.deepEqual(xy([{ time: 60, value: 20 }], 60, 60, 30, 100), [[1, 0]]);
 });
+
+// Kurzform einer Anordnung: "power:11" = im Panel und im Popup
+const brief = items => Array.from(items, i => i.key + ":" + Number(i.panel) + Number(i.popup)).join(" ");
+const STANDARD = "power:11 cpu:11 mem:11 temp:11 net:01 watts:10 procs:01";
+
+test("layoutItems: ohne gespeicherte Anordnung steht das Energieprofil vor CPU", () => {
+    assert.equal(brief(P.layoutItems("")), STANDARD);
+    assert.equal(brief(P.layoutItems([])), STANDARD);
+    assert.equal(brief(P.layoutItems("kaputt{")), STANDARD);
+});
+
+test("layoutItems: übernimmt die Schalter aus älteren Versionen", () => {
+    assert.equal(brief(P.layoutItems("", { temp: false, net: true, watts: false })),
+        "power:11 cpu:11 mem:11 temp:01 net:11 watts:00 procs:01");
+});
+
+test("layoutItems: ergänzt fehlende und verwirft unbekannte Einträge, Prozesse bleiben unten", () => {
+    const stored = [{ key: "procs", panel: true, popup: false }, { key: "mem", panel: true, popup: false },
+        { key: "xyz", panel: true, popup: true }, { key: "mem", panel: false, popup: true }, null];
+    const expected = "mem:10 power:11 cpu:11 temp:11 net:01 watts:10 procs:00";
+    assert.equal(brief(P.layoutItems(stored)), expected);
+    assert.equal(brief(P.layoutItems(JSON.stringify(stored))), expected);
+});
+
+test("itemKeys liefert die sichtbaren Werte in Reihenfolge", () => {
+    const items = P.moveItem(P.layoutItems(""), 0, 1);
+    assert.deepEqual(Array.from(P.itemKeys(items, "panel")), ["cpu", "power", "mem", "temp", "watts"]);
+    assert.deepEqual(Array.from(P.itemKeys(items, "popup")), ["cpu", "power", "mem", "temp", "net", "procs"]);
+});
+
+test("moveItem und setItem ändern nur die Kopie und halten die Grenzen ein", () => {
+    const items = P.layoutItems("");
+    assert.equal(brief(P.moveItem(items, 0, -1)), STANDARD);
+    assert.equal(brief(P.moveItem(items, 5, 1)), STANDARD);
+    assert.equal(brief(P.moveItem(items, 6, -1)), STANDARD);
+    assert.equal(brief(P.setItem(items, 4, "panel", true)), STANDARD.replace("net:01", "net:11"));
+    assert.equal(brief(items), STANDARD);
+});
+
+test("presetName erkennt jede Vorlage wieder", () => {
+    for (const p of P.presets) {
+        assert.equal(P.presetName(P.layoutItems(JSON.stringify(p.items)), p.bars, p.compact), p.name);
+    }
+    assert.equal(P.presetName(P.moveItem(P.layoutItems(""), 0, 1), true, false), "");
+});
+
+test("Vorlagen im Cinnamon-Schema stimmen mit parse.js überein", () => {
+    const schema = JSON.parse(fs.readFileSync(path.join(__dirname, "../cinnamon/lightmon@local/settings-schema.json"), "utf8"));
+    assert.deepEqual(schema.layoutEditor.presets, JSON.parse(JSON.stringify(P.presets)));
+});

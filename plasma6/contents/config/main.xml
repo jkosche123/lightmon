@@ -7,6 +7,10 @@
         <entry name="interval" type="Int">
             <default>2</default>
         </entry>
+        <!-- Anordnung als JSON; leer = Standard mit den Schaltern showTemp, showNet und showPower aus Version 1.3 -->
+        <entry name="items" type="String">
+            <default></default>
+        </entry>
         <entry name="showTemp" type="Bool">
             <default>true</default>
         </entry>

@@ -107,12 +107,6 @@ msgstr ""
 msgid "seconds"
 msgstr ""
 
-msgid "Show CPU temperature"
-msgstr ""
-
-msgid "Show network rate"
-msgstr ""
-
 msgid "Show bars next to values"
 msgstr ""
 
@@ -143,8 +137,41 @@ msgstr ""
 msgid "Power draw on battery"
 msgstr ""
 
-msgid "Show power draw on battery"
+msgid "Compact: only bars for CPU and RAM"
 msgstr ""
 
-msgid "Compact: only bars for CPU and RAM"
+msgid "What goes where:"
+msgstr ""
+
+msgid "Standard"
+msgstr ""
+
+msgid "Compact"
+msgstr ""
+
+msgid "Text only"
+msgstr ""
+
+msgid "Everything"
+msgstr ""
+
+msgid "Value"
+msgstr ""
+
+msgid "Panel"
+msgstr ""
+
+msgid "Popup"
+msgstr ""
+
+msgid "Order"
+msgstr ""
+
+msgid "Move up"
+msgstr ""
+
+msgid "Move down"
+msgstr ""
+
+msgid "Top 10 processes"
 msgstr ""
