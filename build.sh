@@ -1,16 +1,19 @@
 #!/usr/bin/env bash
-# Baut .plasmoid-Dateien und .deb-Pakete für Plasma 5 und 6 nach dist/
+# Baut .plasmoid-Dateien und .deb-Pakete für Plasma 5 und 6 sowie Zip und .deb für Cinnamon nach dist/
 set -euo pipefail
 
 cd "$(dirname "$0")"
 VERSION="1.1"
 PLUGIN_ID="local.lightmon"
+CINNAMON_UUID="lightmon@local"
 DIST="dist"
 
-if ! cmp -s plasma5/contents/code/parse.js plasma6/contents/code/parse.js; then
-    echo "parse.js unterscheidet sich zwischen plasma5 und plasma6 – bitte angleichen" >&2
-    exit 1
-fi
+for copy in plasma5/contents/code/parse.js "cinnamon/$CINNAMON_UUID/parse.js"; do
+    if ! cmp -s "$copy" plasma6/contents/code/parse.js; then
+        echo "$copy unterscheidet sich von plasma6/contents/code/parse.js – bitte angleichen" >&2
+        exit 1
+    fi
+done
 
 if command -v zip >/dev/null; then
     ZIPPER="zip"
@@ -32,6 +35,45 @@ build_plasmoid() {
     else
         (cd "plasma$major" && bsdtar --format zip -cf "$out" metadata.json contents)
     fi
+}
+
+# Das Zip enthält den Ordner lightmon@local, zum Entpacken nach ~/.local/share/cinnamon/applets/
+build_cinnamon_zip() {
+    local out="../$DIST/lightmon-cinnamon-$VERSION.zip"
+    if [ "$ZIPPER" = zip ]; then
+        (cd cinnamon && zip -qr "$out" "$CINNAMON_UUID")
+    else
+        (cd cinnamon && bsdtar --format zip -cf "$out" "$CINNAMON_UUID")
+    fi
+}
+
+build_cinnamon_deb() {
+    local name="lightmon-cinnamon"
+    local root
+    root="$(mktemp -d)"
+    trap 'rm -rf "$root"' RETURN
+
+    mkdir -p "$root/DEBIAN" "$root/usr/share/cinnamon/applets"
+    cp -r "cinnamon/$CINNAMON_UUID" "$root/usr/share/cinnamon/applets/"
+    chmod 755 "$root"
+    find "$root/usr" -type d -exec chmod 755 {} +
+    find "$root/usr" -type f -exec chmod 644 {} +
+
+    cat > "$root/DEBIAN/control" <<EOF
+Package: $name
+Version: $VERSION
+Architecture: all
+Maintainer: LightMon <noreply@localhost>
+Depends: cinnamon
+Recommends: gnome-system-monitor
+Section: x11
+Priority: optional
+Installed-Size: $(du -sk "$root/usr" | cut -f1)
+Description: Leichtgewichtiger Systemmonitor für das Cinnamon-Panel
+ Zeigt CPU-, RAM-Auslastung, CPU-Temperatur, Netzwerkrate und per Klick die
+ Top-10-Prozesse direkt aus /proc und /sys an, ohne Hilfsprozesse.
+EOF
+    dpkg-deb --root-owner-group --build "$root" "$DIST/${name}_${VERSION}_all.deb" >/dev/null
 }
 
 build_deb() {
@@ -68,9 +110,11 @@ EOF
 
 build_plasmoid 5
 build_plasmoid 6
+build_cinnamon_zip
 if command -v dpkg-deb >/dev/null; then
     build_deb 5 "plasma-workspace (<< 4:6.0)" "lightmon-plasma6"
     build_deb 6 "plasma-workspace (>= 4:6.0)" "lightmon-plasma5"
+    build_cinnamon_deb
 else
     echo "Hinweis: dpkg-deb nicht gefunden – .deb-Pakete werden übersprungen" >&2
 fi

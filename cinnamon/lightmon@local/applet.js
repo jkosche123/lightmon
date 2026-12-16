@@ -1,0 +1,617 @@
+// LightMon für Cinnamon: liest /proc und /sys direkt im Cinnamon-Prozess, ohne Hilfsprozesse
+const Applet = imports.ui.applet;
+const PopupMenu = imports.ui.popupMenu;
+const Settings = imports.ui.settings;
+const Tooltips = imports.ui.tooltips;
+const Util = imports.misc.util;
+const GLib = imports.gi.GLib;
+const St = imports.gi.St;
+const Clutter = imports.gi.Clutter;
+const Pango = imports.gi.Pango;
+
+const TOP_COUNT = 10;
+const QUICK_SAMPLE_MS = 700;
+const MESSAGE_MS = 5000;
+
+function bytesToString(bytes) {
+    if (typeof TextDecoder !== "undefined") {
+        return new TextDecoder("utf-8").decode(bytes);
+    }
+    return imports.byteArray.toString(bytes);
+}
+
+function readText(path) {
+    try {
+        const [ok, bytes] = GLib.file_get_contents(path);
+        return ok ? bytesToString(bytes) : "";
+    } catch (e) {
+        // Datei fehlt oder ist nicht lesbar, z. B. ein Prozess, der gerade beendet wurde
+        return "";
+    }
+}
+
+function listDir(path) {
+    const names = [];
+    let dir;
+    try {
+        dir = GLib.Dir.open(path, 0);
+    } catch (e) {
+        return names;
+    }
+    let name;
+    while ((name = dir.read_name()) !== null) {
+        names.push(name);
+    }
+    dir.close();
+    return names;
+}
+
+// parse.js ist dieselbe Datei wie in den Plasma-Paketen; die QML-Zeile ".pragma library" wird entfernt
+function loadParse(dir) {
+    const src = readText(dir + "/parse.js").replace(/^\.pragma library\s*/, "");
+    return new Function(src
+        + "\nreturn { parse: parse, cpuPercent: cpuPercent, topProcesses: topProcesses,"
+        + " formatBytes: formatBytes, formatRate: formatRate };")();
+}
+
+// Gleiche Suche wie in der Plasma-Version: erst hwmon (Intel/AMD), sonst die x86_pkg_temp-Zone
+function findTempFile() {
+    const hwmonDir = "/sys/class/hwmon";
+    for (const h of listDir(hwmonDir).sort()) {
+        const name = readText(hwmonDir + "/" + h + "/name").trim();
+        if (name === "coretemp" || name === "k10temp" || name === "zenpower") {
+            return hwmonDir + "/" + h + "/temp1_input";
+        }
+    }
+    const thermalDir = "/sys/class/thermal";
+    for (const z of listDir(thermalDir).sort()) {
+        if (z.indexOf("thermal_zone") !== 0) continue;
+        if (readText(thermalDir + "/" + z + "/type").trim() === "x86_pkg_temp") {
+            return thermalDir + "/" + z + "/temp";
+        }
+    }
+    return "";
+}
+
+function readPageSize() {
+    try {
+        const [ok, out] = GLib.spawn_command_line_sync("getconf PAGESIZE");
+        const size = ok ? parseInt(bytesToString(out), 10) : NaN;
+        return size > 0 ? size : 4096;
+    } catch (e) {
+        return 4096;
+    }
+}
+
+function levelClass(pct) {
+    if (pct >= 90) return "lightmon-crit";
+    if (pct >= 70) return "lightmon-warn";
+    return "lightmon-ok";
+}
+
+function tempTextClass(t) {
+    if (t >= 90) return "lightmon-text-crit";
+    if (t >= 75) return "lightmon-text-warn";
+    return "";
+}
+
+function ellipsize(label) {
+    label.clutter_text.ellipsize = Pango.EllipsizeMode.END;
+    return label;
+}
+
+// Ein Wert im Panel: optional ein senkrechter Balken, dazu der Text
+class PanelMetric {
+    constructor() {
+        this.actor = new St.BoxLayout({ style_class: "lightmon-metric", y_align: Clutter.ActorAlign.CENTER });
+        this.track = new St.Widget({
+            style_class: "lightmon-bar-track",
+            layout_manager: new Clutter.BinLayout(),
+            y_align: Clutter.ActorAlign.CENTER
+        });
+        this.fill = new St.Widget({ style_class: "lightmon-ok", x_expand: true, y_align: Clutter.ActorAlign.END });
+        this.track.add_child(this.fill);
+        this.label = new St.Label({ y_align: Clutter.ActorAlign.CENTER });
+        this.actor.add_child(this.track);
+        this.actor.add_child(this.label);
+    }
+
+    setBar(pct, height, visible) {
+        this.track.visible = visible;
+        this.track.set_height(height);
+        this.fill.set_height(Math.max(1, Math.round(height * Math.max(0, Math.min(100, pct)) / 100)));
+        this.fill.style_class = levelClass(pct);
+    }
+}
+
+class LightMonApplet extends Applet.Applet {
+    constructor(metadata, orientation, panelHeight, instanceId) {
+        super(orientation, panelHeight, instanceId);
+        this.P = loadParse(metadata.path);
+
+        this.interval = 2;
+        this.showTemp = true;
+        this.showNet = false;
+        this.showBars = true;
+        this.settings = new Settings.AppletSettings(this, metadata.uuid, instanceId);
+        this.settings.bind("interval", "interval", () => this._restartTimer());
+        this.settings.bind("showTemp", "showTemp", () => this._updatePanel());
+        this.settings.bind("showNet", "showNet", () => this._updatePanel());
+        this.settings.bind("showBars", "showBars", () => this._updatePanel());
+
+        this.tempFile = findTempFile();
+        this.pageSize = readPageSize();
+        this.prev = null;
+        this.prevTime = 0;
+        this.procPrev = null;
+        this.procBase = null;
+        this.cur = null;
+        this.values = { cpu: 0, mem: 0, memUsedKb: 0, memTotalKb: 0, swapUsedKb: 0, swapTotalKb: 0,
+            temp: NaN, load: null, rxRate: 0, txRate: 0 };
+        this.sortBy = "cpu";
+        this.topProcs = [];
+        this.cmdlines = {};
+        this.selected = null;
+        this.confirming = false;
+        this.timerId = 0;
+        this.quickId = 0;
+        this.messageId = 0;
+
+        this._buildPanel(orientation);
+        this._buildMenu(orientation);
+
+        this.sample();
+        this._restartTimer();
+    }
+
+    // ---------- Panel ----------
+
+    _buildPanel(orientation) {
+        this.panelBox = new St.BoxLayout({ style_class: "lightmon-panel", y_align: Clutter.ActorAlign.CENTER });
+        this.cpuMetric = new PanelMetric();
+        this.memMetric = new PanelMetric();
+        this.tempLabel = new St.Label({ y_align: Clutter.ActorAlign.CENTER });
+        this.netLabel = new St.Label({ y_align: Clutter.ActorAlign.CENTER });
+        this.panelBox.add_child(this.cpuMetric.actor);
+        this.panelBox.add_child(this.memMetric.actor);
+        this.panelBox.add_child(this.tempLabel);
+        this.panelBox.add_child(this.netLabel);
+        this.actor.add_child(this.panelBox);
+        this._applyOrientation(orientation);
+    }
+
+    _applyOrientation(orientation) {
+        this.vertical = orientation === St.Side.LEFT || orientation === St.Side.RIGHT;
+        this.panelBox.vertical = this.vertical;
+    }
+
+    on_panel_height_changed() {
+        this._updatePanel();
+    }
+
+    on_orientation_changed(orientation) {
+        this._applyOrientation(orientation);
+        this._updatePanel();
+    }
+
+    _updatePanel() {
+        const v = this.values;
+        const barHeight = Math.max(8, Math.round((this._panelHeight || 24) * 0.45));
+        const prefix = this.vertical ? "" : ["CPU ", "RAM "];
+        this.cpuMetric.label.set_text((prefix ? prefix[0] : "") + v.cpu.toFixed(0) + "%");
+        this.memMetric.label.set_text((prefix ? prefix[1] : "") + v.mem.toFixed(0) + "%");
+        this.cpuMetric.setBar(v.cpu, barHeight, this.showBars && !this.vertical);
+        this.memMetric.setBar(v.mem, barHeight, this.showBars && !this.vertical);
+
+        this.tempLabel.visible = this.showTemp && !isNaN(v.temp);
+        if (this.tempLabel.visible) {
+            this.tempLabel.set_text(v.temp.toFixed(0) + "°");
+            this.tempLabel.style_class = tempTextClass(v.temp);
+        }
+        this.netLabel.visible = this.showNet;
+        if (this.showNet) {
+            const sep = this.vertical ? "\n" : " ";
+            this.netLabel.set_text("↓" + this.P.formatRate(v.rxRate) + sep + "↑" + this.P.formatRate(v.txRate));
+        }
+        this.set_applet_tooltip(this._tooltipText());
+    }
+
+    _tooltipText() {
+        const v = this.values;
+        const P = this.P;
+        const rows = ["Systemauslastung", "", "CPU: " + v.cpu.toFixed(0) + " %"];
+        if (v.load) {
+            rows.push("Load: " + v.load[0].toFixed(2) + " / " + v.load[1].toFixed(2) + " / " + v.load[2].toFixed(2));
+        }
+        rows.push("RAM: " + P.formatBytes(v.memUsedKb * 1024) + " / " + P.formatBytes(v.memTotalKb * 1024)
+            + " (" + v.mem.toFixed(0) + " %)");
+        if (v.swapTotalKb > 0) {
+            rows.push("Swap: " + P.formatBytes(v.swapUsedKb * 1024) + " / " + P.formatBytes(v.swapTotalKb * 1024));
+        }
+        if (!isNaN(v.temp)) rows.push("Temperatur: " + v.temp.toFixed(0) + " °C");
+        rows.push("Netz: ↓ " + P.formatRate(v.rxRate) + "  ↑ " + P.formatRate(v.txRate));
+        rows.push("", "Klick zeigt die Top-Prozesse");
+        return rows.join("\n");
+    }
+
+    // ---------- Messen ----------
+
+    _restartTimer() {
+        if (this.timerId) GLib.source_remove(this.timerId);
+        const seconds = Math.max(1, this.interval || 2);
+        this.timerId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, seconds * 1000, () => {
+            this.sample();
+            return GLib.SOURCE_CONTINUE;
+        });
+    }
+
+    _readProcs() {
+        const parts = [];
+        for (const name of listDir("/proc")) {
+            if (/^\d+$/.test(name)) {
+                const stat = readText("/proc/" + name + "/stat");
+                if (stat) parts.push(stat.trim());
+            }
+        }
+        return parts.join("\n");
+    }
+
+    sample() {
+        const files = ["/proc/stat", "/proc/meminfo", "/proc/loadavg", "/proc/net/dev"];
+        if (this.showTemp && this.tempFile) files.push(this.tempFile);
+        let text = files.map(readText).join("\n");
+        const withProcs = this.menu && this.menu.isOpen;
+        if (withProcs) text += "\n" + this._readProcs();
+
+        const cur = this.P.parse(text);
+        const now = GLib.get_monotonic_time() / 1e6;
+        const v = this.values;
+        v.cpu = this.P.cpuPercent(this.prev, cur);
+        v.memTotalKb = cur.memTotal;
+        v.memUsedKb = cur.memTotal - cur.memAvail;
+        v.mem = cur.memTotal > 0 ? 100 * v.memUsedKb / cur.memTotal : 0;
+        v.swapTotalKb = cur.swapTotal;
+        v.swapUsedKb = cur.swapTotal - cur.swapFree;
+        v.temp = cur.temp;
+        v.load = cur.load;
+        if (this.prev && now > this.prevTime) {
+            const dt = now - this.prevTime;
+            v.rxRate = Math.max(0, (cur.netRx - this.prev.netRx) / dt);
+            v.txRate = Math.max(0, (cur.netTx - this.prev.netTx) / dt);
+        }
+        this.prev = cur;
+        this.prevTime = now;
+
+        if (withProcs) {
+            this.procBase = this.procPrev;
+            this.topProcs = this.P.topProcesses(this.procBase, cur, this.sortBy, TOP_COUNT, this.pageSize);
+            this.procPrev = cur;
+        }
+        this.cur = cur;
+        this._updatePanel();
+        if (withProcs) this._updateMenu();
+    }
+
+    // ---------- Popup ----------
+
+    _buildMenu(orientation) {
+        this.menuManager = new PopupMenu.PopupMenuManager(this);
+        this.menu = new Applet.AppletPopupMenu(this, orientation);
+        this.menuManager.addMenu(this.menu);
+        this.menu.connect("open-state-changed", (menu, open) => this._onMenuToggled(open));
+
+        const item = new PopupMenu.PopupBaseMenuItem({ reactive: false, activate: false });
+        const box = new St.BoxLayout({ vertical: true, style_class: "lightmon-popup", x_expand: true });
+        item.addActor(box, { expand: true, span: -1 });
+        this.menu.addMenuItem(item);
+
+        // Kennzahlen
+        const tiles = new St.BoxLayout({ style_class: "lightmon-tiles", x_expand: true });
+        this.tiles = {};
+        for (const key of ["CPU", "RAM", "Temperatur", "Netz"]) {
+            const tile = new St.BoxLayout({ vertical: true, style_class: "lightmon-tile", x_expand: true });
+            const title = new St.Label({ text: key, style_class: "lightmon-tile-title lightmon-dim" });
+            const value = ellipsize(new St.Label({ text: "–", style_class: "lightmon-tile-value" }));
+            const sub = ellipsize(new St.Label({ text: "", style_class: "lightmon-small lightmon-dim" }));
+            tile.add_child(title);
+            tile.add_child(value);
+            tile.add_child(sub);
+            tiles.add_child(tile);
+            this.tiles[key] = { value: value, sub: sub };
+        }
+        box.add_child(tiles);
+
+        // Tabellenkopf
+        const header = new St.BoxLayout({ style_class: "lightmon-header", x_expand: true });
+        header.add_child(new St.Label({ text: "PID", style_class: "lightmon-col-pid lightmon-small lightmon-dim" }));
+        header.add_child(new St.Label({ text: "Prozess", style_class: "lightmon-small lightmon-dim", x_expand: true }));
+        this.sortCpu = this._sortButton("CPU", "cpu", "lightmon-col-cpu");
+        this.sortMem = this._sortButton("RAM", "mem", "lightmon-col-mem");
+        header.add_child(this.sortCpu);
+        header.add_child(this.sortMem);
+        box.add_child(header);
+
+        this.emptyLabel = new St.Label({ text: "Prozesse werden gelesen…", style_class: "lightmon-small lightmon-dim" });
+        box.add_child(this.emptyLabel);
+
+        // Zeilen werden einmal angelegt und danach nur befüllt, damit Hover und Tooltip stabil bleiben
+        this.rows = [];
+        for (let i = 0; i < TOP_COUNT; i++) {
+            const row = this._createRow();
+            this.rows.push(row);
+            box.add_child(row.actor);
+        }
+
+        // Aktionsleiste für die gewählte Zeile
+        // Text in eigener Zeile über den Knöpfen, damit lange Prozessnamen Platz haben
+        this.actionBar = new St.BoxLayout({ style_class: "lightmon-actionbar", vertical: true, x_expand: true, visible: false });
+        this.actionLabel = ellipsize(new St.Label({ x_expand: true }));
+        const buttons = new St.BoxLayout({ style_class: "lightmon-actionbuttons", x_align: Clutter.ActorAlign.END });
+        this.copyButton = this._button("PID kopieren", () => this._copySelectedPid());
+        this.killButton = this._button("Beenden…", () => this._askKill());
+        this.confirmButton = this._button("Beenden", () => this._confirmKill());
+        this.cancelButton = this._button("Abbrechen", () => this._clearSelection());
+        for (const b of [this.copyButton, this.killButton, this.confirmButton, this.cancelButton]) {
+            buttons.add_child(b);
+        }
+        this.actionBar.add_child(this.actionLabel);
+        this.actionBar.add_child(buttons);
+        box.add_child(this.actionBar);
+
+        this.messageLabel = ellipsize(new St.Label({ visible: false }));
+        box.add_child(this.messageLabel);
+
+        const footer = new St.BoxLayout({ x_expand: true });
+        footer.add_child(new St.Label({
+            text: "Klick auf Zeile: PID kopieren / beenden",
+            style_class: "lightmon-small lightmon-dim",
+            x_expand: true,
+            y_align: Clutter.ActorAlign.CENTER
+        }));
+        footer.add_child(this._button("Systemüberwachung", () => this._launchMonitor()));
+        box.add_child(footer);
+    }
+
+    _button(text, onClick) {
+        const button = new St.Button({ label: text, style_class: "lightmon-button", can_focus: true });
+        button.connect("clicked", onClick);
+        return button;
+    }
+
+    _sortButton(text, key, colClass) {
+        // St.Button erbt von St.Bin: x_align richtet hier das Kind aus und erwartet St.Align
+        const button = new St.Button({ style_class: "lightmon-sort " + colClass, x_align: St.Align.END });
+        const label = new St.Label({ text: text });
+        button.set_child(label);
+        button._label = label;
+        button._text = text;
+        button._key = key;
+        button.connect("clicked", () => {
+            this.sortBy = key;
+            this._refreshTop();
+        });
+        return button;
+    }
+
+    _createRow() {
+        const actor = new St.BoxLayout({ style_class: "lightmon-row", reactive: true, track_hover: true, x_expand: true });
+        const pid = new St.Label({ style_class: "lightmon-col-pid lightmon-small lightmon-dim", y_align: Clutter.ActorAlign.CENTER });
+        const nameBox = new St.BoxLayout({ vertical: true, x_expand: true });
+        const name = ellipsize(new St.Label());
+        // Spur als BoxLayout, damit der Balken links beginnt
+        const track = new St.BoxLayout({ style_class: "lightmon-row-bar-track", x_expand: true });
+        const fill = new St.Widget({ style_class: "lightmon-ok", y_expand: true });
+        track.add_child(fill);
+        nameBox.add_child(name);
+        nameBox.add_child(track);
+        const cpu = new St.Label({ style_class: "lightmon-col-cpu lightmon-num lightmon-small", y_align: Clutter.ActorAlign.CENTER });
+        const mem = new St.Label({ style_class: "lightmon-col-mem lightmon-num lightmon-small", y_align: Clutter.ActorAlign.CENTER });
+        actor.add_child(pid);
+        actor.add_child(nameBox);
+        actor.add_child(cpu);
+        actor.add_child(mem);
+
+        const row = { actor: actor, pid: pid, name: name, track: track, fill: fill, cpu: cpu, mem: mem,
+            proc: null, share: 0 };
+        // Balkenbreite erst setzen, wenn die Zeile ihre Breite kennt
+        track.connect("notify::width", () => fill.set_width(Math.round(track.width * row.share)));
+        row.tooltip = new Tooltips.Tooltip(actor, "");
+        actor.connect("enter-event", () => {
+            if (row.proc) row.tooltip.set_text(this._cmdline(row.proc));
+        });
+        actor.connect("button-release-event", () => {
+            if (row.proc) this._select(row.proc);
+            return Clutter.EVENT_STOP;
+        });
+        return row;
+    }
+
+    _onMenuToggled(open) {
+        if (open) {
+            this.procPrev = null;
+            this.procBase = null;
+            this.topProcs = [];
+            this.cmdlines = {};
+            this._clearSelection();
+            this._updateMenu();
+            this.sample();
+            // zweite Messung kurz danach, damit CPU-Werte nicht erst nach einem vollen Takt erscheinen
+            if (this.quickId) GLib.source_remove(this.quickId);
+            this.quickId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, QUICK_SAMPLE_MS, () => {
+                this.quickId = 0;
+                if (this.menu.isOpen) this.sample();
+                return GLib.SOURCE_REMOVE;
+            });
+        } else {
+            this.procPrev = null;
+            this.topProcs = [];
+            this.cmdlines = {};
+        }
+    }
+
+    _refreshTop() {
+        // neu sortieren ohne neue Messung, mit derselben Vergleichsmessung wie die angezeigte Liste
+        if (this.cur && this.cur.procs && this.menu.isOpen) {
+            this.topProcs = this.P.topProcesses(this.procBase, this.cur, this.sortBy, TOP_COUNT, this.pageSize);
+        }
+        this._updateMenu();
+    }
+
+    _updateMenu() {
+        const v = this.values;
+        const P = this.P;
+        this.tiles.CPU.value.set_text(v.cpu.toFixed(0) + " %");
+        this.tiles.CPU.sub.set_text(v.load ? "Load " + v.load[0].toFixed(2) : "");
+        this.tiles.RAM.value.set_text(v.mem.toFixed(0) + " %");
+        this.tiles.RAM.sub.set_text(P.formatBytes(v.memUsedKb * 1024) + " / " + P.formatBytes(v.memTotalKb * 1024));
+        this.tiles.Temperatur.value.set_text(isNaN(v.temp) ? "–" : v.temp.toFixed(0) + "°");
+        this.tiles.Temperatur.sub.set_text(v.swapTotalKb > 0 ? "Swap " + P.formatBytes(v.swapUsedKb * 1024) : "");
+        this.tiles.Netz.value.set_text("↓ " + P.formatRate(v.rxRate));
+        this.tiles.Netz.sub.set_text("↑ " + P.formatRate(v.txRate));
+
+        for (const b of [this.sortCpu, this.sortMem]) {
+            const active = b._key === this.sortBy;
+            b._label.set_text(b._text + (active ? " ▾" : ""));
+            if (active) b.add_style_class_name("lightmon-sort-active");
+            else b.remove_style_class_name("lightmon-sort-active");
+        }
+
+        const list = this.topProcs;
+        this.emptyLabel.visible = list.length === 0;
+        let maxCpu = 0;
+        let maxMem = 0;
+        for (const p of list) {
+            if (p.cpu > maxCpu) maxCpu = p.cpu;
+            if (p.mem > maxMem) maxMem = p.mem;
+        }
+        for (let i = 0; i < this.rows.length; i++) {
+            const row = this.rows[i];
+            const p = list[i];
+            row.proc = p || null;
+            row.actor.visible = !!p;
+            if (!p) continue;
+            row.pid.set_text(String(p.pid));
+            row.name.set_text(p.name);
+            row.cpu.set_text(p.cpu >= 0 ? p.cpu.toFixed(1) + " %" : "…");
+            row.mem.set_text(P.formatBytes(p.mem));
+            // Balken: Anteil am größten Wert der Liste in der aktuellen Sortierung
+            const share = this.sortBy === "mem"
+                ? (maxMem > 0 ? p.mem / maxMem : 0)
+                : (maxCpu > 0 && p.cpu >= 0 ? p.cpu / maxCpu : 0);
+            row.share = share;
+            row.fill.set_width(Math.round(row.track.width * share));
+            row.fill.style_class = levelClass(this.sortBy === "cpu" ? p.cpu : 0);
+            if (this.selected && this.selected.pid === p.pid) row.actor.add_style_class_name("lightmon-row-selected");
+            else row.actor.remove_style_class_name("lightmon-row-selected");
+        }
+    }
+
+    _cmdline(proc) {
+        if (!(proc.pid in this.cmdlines)) {
+            const raw = readText("/proc/" + proc.pid + "/cmdline").replace(/\0/g, " ").trim();
+            this.cmdlines[proc.pid] = raw || proc.name;
+        }
+        return this.cmdlines[proc.pid];
+    }
+
+    // ---------- Aktionen ----------
+
+    _select(proc) {
+        this.selected = { pid: proc.pid, name: proc.name };
+        this.confirming = false;
+        this._updateActionBar();
+        this._updateMenu();
+    }
+
+    _clearSelection() {
+        this.selected = null;
+        this.confirming = false;
+        this._updateActionBar();
+        if (this.rows) this._updateMenu();
+    }
+
+    _updateActionBar() {
+        const s = this.selected;
+        this.actionBar.visible = !!s;
+        if (!s) return;
+        if (this.confirming) {
+            this.actionBar.add_style_class_name("lightmon-confirm");
+            this.actionLabel.set_text("„" + s.name + "“ (PID " + s.pid + ") beenden?");
+        } else {
+            this.actionBar.remove_style_class_name("lightmon-confirm");
+            this.actionLabel.set_text("„" + s.name + "“ (PID " + s.pid + ")");
+        }
+        this.copyButton.visible = !this.confirming;
+        this.killButton.visible = !this.confirming;
+        this.confirmButton.visible = this.confirming;
+        this.cancelButton.visible = true;
+    }
+
+    _copySelectedPid() {
+        if (!this.selected) return;
+        St.Clipboard.get_default().set_text(St.ClipboardType.CLIPBOARD, String(this.selected.pid));
+        this._showMessage("PID " + this.selected.pid + " kopiert", false);
+        this._clearSelection();
+    }
+
+    _askKill() {
+        this.confirming = true;
+        this._updateActionBar();
+    }
+
+    _confirmKill() {
+        const s = this.selected;
+        if (!s) return;
+        let ok = false;
+        let err = "";
+        try {
+            const [spawned, , stderr, status] = GLib.spawn_sync(null, ["kill", "-TERM", String(s.pid)], null,
+                GLib.SpawnFlags.SEARCH_PATH, null);
+            ok = spawned && status === 0;
+            err = bytesToString(stderr);
+        } catch (e) {
+            err = String(e);
+        }
+        if (ok) {
+            this._showMessage("„" + s.name + "“ (PID " + s.pid + ") beendet", false);
+        } else {
+            this._showMessage("„" + s.name + "“ konnte nicht beendet werden"
+                + (/not permitted/i.test(err) ? ": keine Berechtigung" : ""), true);
+        }
+        this._clearSelection();
+        this.sample();
+    }
+
+    _showMessage(text, isError) {
+        this.messageLabel.set_text(text);
+        this.messageLabel.style_class = isError ? "lightmon-msg-err" : "lightmon-msg-ok";
+        this.messageLabel.visible = true;
+        if (this.messageId) GLib.source_remove(this.messageId);
+        this.messageId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, MESSAGE_MS, () => {
+            this.messageId = 0;
+            this.messageLabel.visible = false;
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
+    _launchMonitor() {
+        this.menu.close();
+        Util.spawnCommandLine("gnome-system-monitor");
+    }
+
+    on_applet_clicked() {
+        this.menu.toggle();
+    }
+
+    on_applet_removed_from_panel() {
+        for (const id of [this.timerId, this.quickId, this.messageId]) {
+            if (id) GLib.source_remove(id);
+        }
+        this.timerId = this.quickId = this.messageId = 0;
+        this.settings.finalize();
+    }
+}
+
+function main(metadata, orientation, panelHeight, instanceId) {
+    return new LightMonApplet(metadata, orientation, panelHeight, instanceId);
+}

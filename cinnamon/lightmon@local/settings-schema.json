@@ -1,0 +1,26 @@
+{
+    "interval": {
+        "type": "spinbutton",
+        "default": 2,
+        "min": 1,
+        "max": 10,
+        "step": 1,
+        "units": "Sekunden",
+        "description": "Aktualisierung alle"
+    },
+    "showTemp": {
+        "type": "switch",
+        "default": true,
+        "description": "CPU-Temperatur anzeigen"
+    },
+    "showNet": {
+        "type": "switch",
+        "default": false,
+        "description": "Netzwerkrate anzeigen"
+    },
+    "showBars": {
+        "type": "switch",
+        "default": true,
+        "description": "Balken neben den Werten anzeigen"
+    }
+}

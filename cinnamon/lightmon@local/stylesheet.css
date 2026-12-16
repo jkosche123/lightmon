@@ -1,0 +1,116 @@
+/* Panel */
+.lightmon-panel {
+    spacing: 8px;
+}
+.lightmon-metric {
+    spacing: 3px;
+}
+.lightmon-bar-track {
+    width: 4px;
+    background-color: rgba(128, 128, 128, 0.35);
+    border-radius: 1px;
+}
+.lightmon-ok {
+    background-color: #3daee9;
+}
+.lightmon-warn {
+    background-color: #f67400;
+}
+.lightmon-crit {
+    background-color: #da4453;
+}
+.lightmon-text-warn {
+    color: #f67400;
+}
+.lightmon-text-crit {
+    color: #da4453;
+}
+
+/* Popup */
+.lightmon-popup {
+    width: 30em;
+    spacing: 6px;
+}
+.lightmon-tiles {
+    spacing: 6px;
+}
+.lightmon-tile {
+    padding: 4px 8px;
+    border-radius: 3px;
+    background-color: rgba(128, 128, 128, 0.15);
+}
+.lightmon-tile-title,
+.lightmon-small {
+    font-size: 0.85em;
+}
+.lightmon-dim {
+    color: rgba(128, 128, 128, 1);
+}
+.lightmon-tile-value {
+    font-size: 1.3em;
+    font-weight: bold;
+}
+.lightmon-header {
+    padding: 0 4px;
+    spacing: 6px;
+}
+.lightmon-sort {
+    padding: 0;
+    font-size: 0.85em;
+}
+.lightmon-sort-active {
+    color: #3daee9;
+}
+.lightmon-row {
+    padding: 2px 4px;
+    spacing: 6px;
+    border-radius: 3px;
+}
+.lightmon-row:hover {
+    background-color: rgba(128, 128, 128, 0.2);
+}
+.lightmon-row-selected {
+    background-color: rgba(61, 174, 233, 0.25);
+}
+.lightmon-row-bar-track {
+    height: 2px;
+    background-color: rgba(128, 128, 128, 0.25);
+}
+.lightmon-col-pid {
+    width: 4.5em;
+}
+.lightmon-col-cpu {
+    width: 4.5em;
+}
+.lightmon-col-mem {
+    width: 5.5em;
+}
+.lightmon-num {
+    text-align: right;
+}
+.lightmon-actionbar {
+    padding: 4px 6px;
+    spacing: 6px;
+    border-radius: 3px;
+    background-color: rgba(128, 128, 128, 0.15);
+}
+.lightmon-actionbuttons {
+    spacing: 6px;
+}
+.lightmon-confirm {
+    background-color: rgba(218, 68, 83, 0.25);
+}
+.lightmon-button {
+    padding: 3px 10px;
+    border-radius: 3px;
+    border: 1px solid rgba(128, 128, 128, 0.5);
+}
+.lightmon-button:hover {
+    background-color: rgba(128, 128, 128, 0.25);
+}
+.lightmon-msg-ok {
+    color: #27ae60;
+}
+.lightmon-msg-err {
+    color: #da4453;
+}

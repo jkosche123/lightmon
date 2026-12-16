@@ -116,8 +116,23 @@ test("formatBytes wechselt ab 1000 zur nächsten Einheit", () => {
     assert.equal(P.formatRate(2048), "2.0 KiB/s");
 });
 
-test("plasma5 und plasma6 nutzen dieselbe parse.js", () => {
-    const a = fs.readFileSync(path.join(__dirname, "..", "plasma5/contents/code/parse.js"), "utf8");
-    const b = fs.readFileSync(path.join(__dirname, "..", "plasma6/contents/code/parse.js"), "utf8");
-    assert.equal(a, b);
+test("plasma5, plasma6 und cinnamon nutzen dieselbe parse.js", () => {
+    const read = rel => fs.readFileSync(path.join(__dirname, "..", rel), "utf8");
+    const p6 = read("plasma6/contents/code/parse.js");
+    assert.equal(read("plasma5/contents/code/parse.js"), p6);
+    assert.equal(read("cinnamon/lightmon@local/parse.js"), p6);
+});
+
+test("Cinnamon-Applet lädt parse.js trotz .pragma-Zeile", () => {
+    // loadParse aus applet.js herauslösen und mit einem Datei-Leser ausführen, der das Repo liest
+    const applet = fs.readFileSync(path.join(__dirname, "..", "cinnamon/lightmon@local/applet.js"), "utf8");
+    const fn = /function loadParse\(dir\) \{[\s\S]*?\n\}/.exec(applet);
+    assert.ok(fn, "loadParse nicht gefunden");
+    const readText = file => fs.readFileSync(file, "utf8");
+    const loadParse = new Function("readText", fn[0] + "\nreturn loadParse;")(readText);
+    const C = loadParse(path.join(__dirname, "..", "cinnamon/lightmon@local"));
+    assert.equal(typeof C.parse, "function");
+    assert.equal(C.formatBytes(1020 * 1024), "1.0 MiB");
+    const cur = C.parse(SNAPSHOT_2);
+    assert.equal(C.topProcesses(C.parse(SNAPSHOT_1), cur, "cpu", 1, 4096)[0].name, "Web Content");
 });
