@@ -57,7 +57,7 @@ Item {
     Plasmoid.fullRepresentation: FullView {
         lm: root
     }
-    Plasmoid.toolTipMainText: "Systemauslastung"
+    Plasmoid.toolTipMainText: i18n("System usage")
     Plasmoid.toolTipTextFormat: Text.RichText
     Plasmoid.toolTipSubText: tooltipText()
 
@@ -212,15 +212,17 @@ Item {
         if (!pendingKill || !(pendingKill.pid > 0)) return;
         var target = pendingKill;
         pendingKill = null;
-        aux.run("kill -TERM " + target.pid, function (data) {
+        // LC_ALL=C: die Fehlermeldung wird unten ausgewertet und darf nicht übersetzt sein
+        aux.run("LC_ALL=C kill -TERM " + target.pid, function (data) {
             var code = data["exit code"];
             killFailed = code !== 0;
             if (killFailed) {
                 var err = (data["stderr"] || "").trim();
-                killMessage = "„" + target.name + "“ konnte nicht beendet werden"
-                    + (err.indexOf("not permitted") >= 0 ? ": keine Berechtigung" : (err ? ": " + err : ""));
+                if (err.indexOf("not permitted") >= 0) killMessage = i18n("Could not end “%1”: permission denied", target.name);
+                else if (err) killMessage = i18n("Could not end “%1”: %2", target.name, err);
+                else killMessage = i18n("Could not end “%1”", target.name);
             } else {
-                killMessage = "„" + target.name + "“ (PID " + target.pid + ") beendet";
+                killMessage = i18n("“%1” (PID %2) ended", target.name, String(target.pid));
             }
             clearKillMessage.restart();
             sample();
@@ -246,17 +248,17 @@ Item {
     function tooltipText() {
         var rows = [];
         rows.push(["CPU", cpu.toFixed(0) + " %"]);
-        if (load) rows.push(["Load", load[0].toFixed(2) + " / " + load[1].toFixed(2) + " / " + load[2].toFixed(2)]);
+        if (load) rows.push([i18n("Load"), load[0].toFixed(2) + " / " + load[1].toFixed(2) + " / " + load[2].toFixed(2)]);
         rows.push(["RAM", Parse.formatBytes(memUsedKb * 1024) + " / " + Parse.formatBytes(memTotalKb * 1024)
             + " (" + mem.toFixed(0) + " %)"]);
-        if (swapTotalKb > 0) rows.push(["Swap", Parse.formatBytes(swapUsedKb * 1024) + " / " + Parse.formatBytes(swapTotalKb * 1024)]);
-        if (!isNaN(temp)) rows.push(["Temperatur", temp.toFixed(0) + " °C"]);
-        rows.push(["Netz", "↓ " + Parse.formatRate(rxRate) + "  ↑ " + Parse.formatRate(txRate)]);
+        if (swapTotalKb > 0) rows.push([i18n("Swap"), Parse.formatBytes(swapUsedKb * 1024) + " / " + Parse.formatBytes(swapTotalKb * 1024)]);
+        if (!isNaN(temp)) rows.push([i18n("Temperature"), temp.toFixed(0) + " °C"]);
+        rows.push([i18n("Network"), "↓ " + Parse.formatRate(rxRate) + "  ↑ " + Parse.formatRate(txRate)]);
         var html = "<table>";
         for (var i = 0; i < rows.length; i++) {
             html += "<tr><td><b>" + rows[i][0] + "</b>&nbsp;&nbsp;</td><td>" + rows[i][1] + "</td></tr>";
         }
-        return html + "</table><br><i>Klick zeigt die Top-Prozesse</i>";
+        return html + "</table><br><i>" + i18n("Click to show top processes") + "</i>";
     }
 
     component Metric: RowLayout {

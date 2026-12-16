@@ -20,7 +20,9 @@ Die Prozessliste wird nur gelesen, solange das Popup offen ist – im Panel blei
 | `plasma6/` | Plasma 6 (Qt 6) |
 | `cinnamon/lightmon@local/` | Cinnamon (Linux Mint) |
 | `packaging/arch/` | PKGBUILD für CachyOS / Arch |
-| `tests/` | Tests für `parse.js` |
+| `po/` | Sprachbundles (gettext), gemeinsam für alle Versionen |
+| `tools/` | `build-locale.py`: kompiliert die Sprachbundles |
+| `tests/` | Tests für `parse.js` und die Sprachbundles |
 
 ## Bauen und testen
 
@@ -36,8 +38,8 @@ node --test
 **Jede Distribution (empfohlen):** `.plasmoid` über *Miniprogramme hinzufügen → Neue Miniprogramme holen → Aus lokaler Datei installieren*, oder:
 
 ```bash
-kpackagetool6 -t Plasma/Applet -i dist/lightmon-plasma6-1.1.plasmoid   # Plasma 6
-kpackagetool5 -t Plasma/Applet -i dist/lightmon-plasma5-1.1.plasmoid   # Plasma 5
+kpackagetool6 -t Plasma/Applet -i dist/lightmon-plasma6-1.2.plasmoid   # Plasma 6
+kpackagetool5 -t Plasma/Applet -i dist/lightmon-plasma5-1.2.plasmoid   # Plasma 5
 ```
 
 Update: `-u` statt `-i`.
@@ -45,7 +47,7 @@ Update: `-u` statt `-i`.
 **Debian / Ubuntu / KDE neon (systemweit):**
 
 ```bash
-sudo apt install ./dist/lightmon-plasma6_1.1_all.deb
+sudo apt install ./dist/lightmon-plasma6_1.2_all.deb
 ```
 
 **CachyOS / Arch (systemweit):**
@@ -59,16 +61,28 @@ Danach `plasmashell` neu starten (bzw. ab- und anmelden) und das Widget „Light
 **Linux Mint / Cinnamon:**
 
 ```bash
-sudo apt install ./dist/lightmon-cinnamon_1.1_all.deb
+sudo apt install ./dist/lightmon-cinnamon_1.2_all.deb
 ```
 
-oder ohne Root das Zip nach `~/.local/share/cinnamon/applets/` entpacken:
+oder ohne Root das Zip nach `~/.local/share/` entpacken (enthält Applet und Sprachdateien):
 
 ```bash
-unzip dist/lightmon-cinnamon-1.1.zip -d ~/.local/share/cinnamon/applets/
+unzip dist/lightmon-cinnamon-1.2.zip -d ~/.local/share/
 ```
 
 Danach Rechtsklick aufs Panel → *Applets* → „LightMon“ hinzufügen. Einstellungen über Rechtsklick aufs Applet → *Konfigurieren*.
+
+## Sprachen
+
+Standardsprache ist Englisch. Mitgeliefert sind Deutsch (`de`), Spanisch (`es`), Französisch (`fr`) und Italienisch (`it`). Die Sprache richtet sich nach der Systemsprache, ohne passendes Bundle erscheint Englisch.
+
+Neue Sprache ergänzen:
+
+1. `po/lightmon.pot` nach `po/<sprache>.po` kopieren, `"Language: <sprache>\n"` im Kopf ergänzen und alle `msgstr` übersetzen. Platzhalter wie `%1` müssen erhalten bleiben.
+2. In `plasma5/metadata.json` und `plasma6/metadata.json` die Zeile `"Description[<sprache>]"` ergänzen.
+3. `node --test` prüft Vollständigkeit und Platzhalter, `./build.sh` packt das Bundle in alle Pakete (braucht `python3`).
+
+Neue Texte stehen im Code auf Englisch in `i18n("…")` (Plasma) bzw. `_("…")` (Cinnamon) und müssen in `lightmon.pot` und alle `.po`-Dateien. Aus dem Quellordner statt aus `dist/` installiert, ist LightMon nur englisch.
 
 ## Hinweise
 

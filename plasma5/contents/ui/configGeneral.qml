@@ -10,21 +10,21 @@ Kirigami.FormLayout {
 
     QQC2.SpinBox {
         id: intervalSpin
-        Kirigami.FormData.label: "Intervall (Sekunden):"
+        Kirigami.FormData.label: i18n("Interval (seconds):")
         from: 1
         to: 60
     }
     QQC2.CheckBox {
         id: barsCheck
-        Kirigami.FormData.label: "Anzeige:"
-        text: "Balken"
+        Kirigami.FormData.label: i18n("Display:")
+        text: i18n("Bars")
     }
     QQC2.CheckBox {
         id: tempCheck
-        text: "CPU-Temperatur"
+        text: i18n("CPU temperature")
     }
     QQC2.CheckBox {
         id: netCheck
-        text: "Netzwerk ↓/↑"
+        text: i18n("Network ↓/↑")
     }
 }

@@ -85,7 +85,7 @@ ColumnLayout {
         Tile {
             title: "CPU"
             value: Math.round(view.lm.cpu) + " %"
-            sub: view.lm.load ? "Load " + view.lm.load[0].toFixed(2) : ""
+            sub: view.lm.load ? i18n("Load %1", view.lm.load[0].toFixed(2)) : ""
         }
         Tile {
             title: "RAM"
@@ -93,12 +93,12 @@ ColumnLayout {
             sub: Parse.formatBytes(view.lm.memUsedKb * 1024) + " / " + Parse.formatBytes(view.lm.memTotalKb * 1024)
         }
         Tile {
-            title: "Temperatur"
+            title: i18n("Temperature")
             value: isNaN(view.lm.temp) ? "–" : Math.round(view.lm.temp) + "°"
-            sub: view.lm.swapTotalKb > 0 ? "Swap " + Parse.formatBytes(view.lm.swapUsedKb * 1024) : ""
+            sub: view.lm.swapTotalKb > 0 ? i18n("Swap %1", Parse.formatBytes(view.lm.swapUsedKb * 1024)) : ""
         }
         Tile {
-            title: "Netz"
+            title: i18n("Network")
             value: "↓ " + Parse.formatRate(view.lm.rxRate)
             sub: "↑ " + Parse.formatRate(view.lm.txRate)
         }
@@ -118,7 +118,7 @@ ColumnLayout {
             Layout.preferredWidth: view.pidWidth
         }
         PlasmaComponents3.Label {
-            text: "Prozess"
+            text: i18n("Process")
             font.pointSize: view.smallPointSize
             Layout.fillWidth: true
         }
@@ -148,7 +148,7 @@ ColumnLayout {
 
     PlasmaComponents3.Label {
         visible: view.lm.topProcs.length === 0
-        text: "Prozesse werden gelesen…"
+        text: i18n("Reading processes…")
         opacity: 0.7
         Layout.alignment: Qt.AlignHCenter
         Layout.margins: Kirigami.Units.largeSpacing
@@ -195,12 +195,13 @@ ColumnLayout {
         property string procName: ""
 
         PlasmaComponents3.MenuItem {
-            text: "PID " + rowMenu.pid + " kopieren"
+            // PID als Text übergeben: i18n() würde Zahlen mit Tausenderpunkt formatieren
+            text: i18n("Copy PID %1", String(rowMenu.pid))
             icon.name: "edit-copy"
             onTriggered: clipboardHelper.copyText(String(rowMenu.pid))
         }
         PlasmaComponents3.MenuItem {
-            text: "Beenden…"
+            text: i18n("End…")
             icon.name: "process-stop"
             onTriggered: view.lm.requestKill(rowMenu.pid, rowMenu.procName)
         }
@@ -319,19 +320,19 @@ ColumnLayout {
 
             PlasmaComponents3.Label {
                 text: view.lm.pendingKill
-                    ? "„" + view.lm.pendingKill.name + "“ (PID " + view.lm.pendingKill.pid + ") beenden?"
+                    ? i18n("End “%1” (PID %2)?", view.lm.pendingKill.name, String(view.lm.pendingKill.pid))
                     : ""
                 textFormat: Text.PlainText
                 elide: Text.ElideRight
                 Layout.fillWidth: true
             }
             PlasmaComponents3.Button {
-                text: "Beenden"
+                text: i18n("End")
                 icon.name: "process-stop"
                 onClicked: view.lm.confirmKill()
             }
             PlasmaComponents3.Button {
-                text: "Abbrechen"
+                text: i18n("Cancel")
                 onClicked: view.lm.cancelKill()
             }
         }
@@ -351,14 +352,14 @@ ColumnLayout {
         Layout.topMargin: Kirigami.Units.smallSpacing
 
         PlasmaComponents3.Label {
-            text: "Rechtsklick auf Zeile: PID kopieren / beenden"
+            text: i18n("Right-click a row: copy PID / end process")
             font.pointSize: view.smallPointSize
             opacity: 0.7
             elide: Text.ElideRight
             Layout.fillWidth: true
         }
         PlasmaComponents3.Button {
-            text: "Systemüberwachung"
+            text: i18n("System Monitor")
             icon.name: "utilities-system-monitor"
             onClicked: view.lm.launchMonitor()
         }

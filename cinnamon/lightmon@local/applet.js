@@ -4,14 +4,27 @@ const PopupMenu = imports.ui.popupMenu;
 const Settings = imports.ui.settings;
 const Tooltips = imports.ui.tooltips;
 const Util = imports.misc.util;
+const Gettext = imports.gettext;
 const GLib = imports.gi.GLib;
 const St = imports.gi.St;
 const Clutter = imports.gi.Clutter;
 const Pango = imports.gi.Pango;
 
+const UUID = "lightmon@local";
 const TOP_COUNT = 10;
 const QUICK_SAMPLE_MS = 700;
 const MESSAGE_MS = 5000;
+
+// Übersetzt einen Text und setzt %1, %2 … ein; dieselben Platzhalter wie i18n() unter Plasma
+function _(msgid, ...args) {
+    return Gettext.dgettext(UUID, msgid).replace(/%(\d)/g, (m, n) => n <= args.length ? String(args[n - 1]) : m);
+}
+
+// Die Sprachdateien liegen neben dem Ordner cinnamon/: /usr/share/locale bzw. ~/.local/share/locale
+function bindTranslations(appletDir) {
+    const dataDir = GLib.build_filenamev([appletDir, "..", "..", ".."]);
+    Gettext.bindtextdomain(UUID, GLib.canonicalize_filename(dataDir, null) + "/locale");
+}
 
 function bytesToString(bytes) {
     if (typeof TextDecoder !== "undefined") {
@@ -127,6 +140,8 @@ class PanelMetric {
 class LightMonApplet extends Applet.Applet {
     constructor(metadata, orientation, panelHeight, instanceId) {
         super(orientation, panelHeight, instanceId);
+        this.appletDir = metadata.path;
+        bindTranslations(this.appletDir);
         this.P = loadParse(metadata.path);
 
         this.interval = 2;
@@ -219,18 +234,18 @@ class LightMonApplet extends Applet.Applet {
     _tooltipText() {
         const v = this.values;
         const P = this.P;
-        const rows = ["Systemauslastung", "", "CPU: " + v.cpu.toFixed(0) + " %"];
+        const rows = [_("System usage"), "", "CPU: " + v.cpu.toFixed(0) + " %"];
         if (v.load) {
-            rows.push("Load: " + v.load[0].toFixed(2) + " / " + v.load[1].toFixed(2) + " / " + v.load[2].toFixed(2));
+            rows.push(_("Load") + ": " + v.load[0].toFixed(2) + " / " + v.load[1].toFixed(2) + " / " + v.load[2].toFixed(2));
         }
         rows.push("RAM: " + P.formatBytes(v.memUsedKb * 1024) + " / " + P.formatBytes(v.memTotalKb * 1024)
             + " (" + v.mem.toFixed(0) + " %)");
         if (v.swapTotalKb > 0) {
-            rows.push("Swap: " + P.formatBytes(v.swapUsedKb * 1024) + " / " + P.formatBytes(v.swapTotalKb * 1024));
+            rows.push(_("Swap") + ": " + P.formatBytes(v.swapUsedKb * 1024) + " / " + P.formatBytes(v.swapTotalKb * 1024));
         }
-        if (!isNaN(v.temp)) rows.push("Temperatur: " + v.temp.toFixed(0) + " °C");
-        rows.push("Netz: ↓ " + P.formatRate(v.rxRate) + "  ↑ " + P.formatRate(v.txRate));
-        rows.push("", "Klick zeigt die Top-Prozesse");
+        if (!isNaN(v.temp)) rows.push(_("Temperature") + ": " + v.temp.toFixed(0) + " °C");
+        rows.push(_("Network") + ": ↓ " + P.formatRate(v.rxRate) + "  ↑ " + P.formatRate(v.txRate));
+        rows.push("", _("Click to show top processes"));
         return rows.join("\n");
     }
 
@@ -308,9 +323,10 @@ class LightMonApplet extends Applet.Applet {
         // Kennzahlen
         const tiles = new St.BoxLayout({ style_class: "lightmon-tiles", x_expand: true });
         this.tiles = {};
-        for (const key of ["CPU", "RAM", "Temperatur", "Netz"]) {
+        const titles = { cpu: "CPU", mem: "RAM", temp: _("Temperature"), net: _("Network") };
+        for (const key in titles) {
             const tile = new St.BoxLayout({ vertical: true, style_class: "lightmon-tile", x_expand: true });
-            const title = new St.Label({ text: key, style_class: "lightmon-tile-title lightmon-dim" });
+            const title = new St.Label({ text: titles[key], style_class: "lightmon-tile-title lightmon-dim" });
             const value = ellipsize(new St.Label({ text: "–", style_class: "lightmon-tile-value" }));
             const sub = ellipsize(new St.Label({ text: "", style_class: "lightmon-small lightmon-dim" }));
             tile.add_child(title);
@@ -324,14 +340,14 @@ class LightMonApplet extends Applet.Applet {
         // Tabellenkopf
         const header = new St.BoxLayout({ style_class: "lightmon-header", x_expand: true });
         header.add_child(new St.Label({ text: "PID", style_class: "lightmon-col-pid lightmon-small lightmon-dim" }));
-        header.add_child(new St.Label({ text: "Prozess", style_class: "lightmon-small lightmon-dim", x_expand: true }));
+        header.add_child(new St.Label({ text: _("Process"), style_class: "lightmon-small lightmon-dim", x_expand: true }));
         this.sortCpu = this._sortButton("CPU", "cpu", "lightmon-col-cpu");
         this.sortMem = this._sortButton("RAM", "mem", "lightmon-col-mem");
         header.add_child(this.sortCpu);
         header.add_child(this.sortMem);
         box.add_child(header);
 
-        this.emptyLabel = new St.Label({ text: "Prozesse werden gelesen…", style_class: "lightmon-small lightmon-dim" });
+        this.emptyLabel = new St.Label({ text: _("Reading processes…"), style_class: "lightmon-small lightmon-dim" });
         box.add_child(this.emptyLabel);
 
         // Zeilen werden einmal angelegt und danach nur befüllt, damit Hover und Tooltip stabil bleiben
@@ -347,10 +363,10 @@ class LightMonApplet extends Applet.Applet {
         this.actionBar = new St.BoxLayout({ style_class: "lightmon-actionbar", vertical: true, x_expand: true, visible: false });
         this.actionLabel = ellipsize(new St.Label({ x_expand: true }));
         const buttons = new St.BoxLayout({ style_class: "lightmon-actionbuttons", x_align: Clutter.ActorAlign.END });
-        this.copyButton = this._button("PID kopieren", () => this._copySelectedPid());
-        this.killButton = this._button("Beenden…", () => this._askKill());
-        this.confirmButton = this._button("Beenden", () => this._confirmKill());
-        this.cancelButton = this._button("Abbrechen", () => this._clearSelection());
+        this.copyButton = this._button(_("Copy PID"), () => this._copySelectedPid());
+        this.killButton = this._button(_("End…"), () => this._askKill());
+        this.confirmButton = this._button(_("End"), () => this._confirmKill());
+        this.cancelButton = this._button(_("Cancel"), () => this._clearSelection());
         for (const b of [this.copyButton, this.killButton, this.confirmButton, this.cancelButton]) {
             buttons.add_child(b);
         }
@@ -363,12 +379,12 @@ class LightMonApplet extends Applet.Applet {
 
         const footer = new St.BoxLayout({ x_expand: true });
         footer.add_child(new St.Label({
-            text: "Klick auf Zeile: PID kopieren / beenden",
+            text: _("Click a row: copy PID / end process"),
             style_class: "lightmon-small lightmon-dim",
             x_expand: true,
             y_align: Clutter.ActorAlign.CENTER
         }));
-        footer.add_child(this._button("Systemüberwachung", () => this._launchMonitor()));
+        footer.add_child(this._button(_("System Monitor"), () => this._launchMonitor()));
         box.add_child(footer);
     }
 
@@ -460,14 +476,14 @@ class LightMonApplet extends Applet.Applet {
     _updateMenu() {
         const v = this.values;
         const P = this.P;
-        this.tiles.CPU.value.set_text(v.cpu.toFixed(0) + " %");
-        this.tiles.CPU.sub.set_text(v.load ? "Load " + v.load[0].toFixed(2) : "");
-        this.tiles.RAM.value.set_text(v.mem.toFixed(0) + " %");
-        this.tiles.RAM.sub.set_text(P.formatBytes(v.memUsedKb * 1024) + " / " + P.formatBytes(v.memTotalKb * 1024));
-        this.tiles.Temperatur.value.set_text(isNaN(v.temp) ? "–" : v.temp.toFixed(0) + "°");
-        this.tiles.Temperatur.sub.set_text(v.swapTotalKb > 0 ? "Swap " + P.formatBytes(v.swapUsedKb * 1024) : "");
-        this.tiles.Netz.value.set_text("↓ " + P.formatRate(v.rxRate));
-        this.tiles.Netz.sub.set_text("↑ " + P.formatRate(v.txRate));
+        this.tiles.cpu.value.set_text(v.cpu.toFixed(0) + " %");
+        this.tiles.cpu.sub.set_text(v.load ? _("Load %1", v.load[0].toFixed(2)) : "");
+        this.tiles.mem.value.set_text(v.mem.toFixed(0) + " %");
+        this.tiles.mem.sub.set_text(P.formatBytes(v.memUsedKb * 1024) + " / " + P.formatBytes(v.memTotalKb * 1024));
+        this.tiles.temp.value.set_text(isNaN(v.temp) ? "–" : v.temp.toFixed(0) + "°");
+        this.tiles.temp.sub.set_text(v.swapTotalKb > 0 ? _("Swap %1", P.formatBytes(v.swapUsedKb * 1024)) : "");
+        this.tiles.net.value.set_text("↓ " + P.formatRate(v.rxRate));
+        this.tiles.net.sub.set_text("↑ " + P.formatRate(v.txRate));
 
         for (const b of [this.sortCpu, this.sortMem]) {
             const active = b._key === this.sortBy;
@@ -536,10 +552,10 @@ class LightMonApplet extends Applet.Applet {
         if (!s) return;
         if (this.confirming) {
             this.actionBar.add_style_class_name("lightmon-confirm");
-            this.actionLabel.set_text("„" + s.name + "“ (PID " + s.pid + ") beenden?");
+            this.actionLabel.set_text(_("End “%1” (PID %2)?", s.name, s.pid));
         } else {
             this.actionBar.remove_style_class_name("lightmon-confirm");
-            this.actionLabel.set_text("„" + s.name + "“ (PID " + s.pid + ")");
+            this.actionLabel.set_text(_("“%1” (PID %2)", s.name, s.pid));
         }
         this.copyButton.visible = !this.confirming;
         this.killButton.visible = !this.confirming;
@@ -550,7 +566,7 @@ class LightMonApplet extends Applet.Applet {
     _copySelectedPid() {
         if (!this.selected) return;
         St.Clipboard.get_default().set_text(St.ClipboardType.CLIPBOARD, String(this.selected.pid));
-        this._showMessage("PID " + this.selected.pid + " kopiert", false);
+        this._showMessage(_("PID %1 copied", this.selected.pid), false);
         this._clearSelection();
     }
 
@@ -565,7 +581,8 @@ class LightMonApplet extends Applet.Applet {
         let ok = false;
         let err = "";
         try {
-            const [spawned, , stderr, status] = GLib.spawn_sync(null, ["kill", "-TERM", String(s.pid)], null,
+            // LC_ALL=C: die Fehlermeldung wird unten ausgewertet und darf nicht übersetzt sein
+            const [spawned, , stderr, status] = GLib.spawn_sync(null, ["env", "LC_ALL=C", "kill", "-TERM", String(s.pid)], null,
                 GLib.SpawnFlags.SEARCH_PATH, null);
             ok = spawned && status === 0;
             err = bytesToString(stderr);
@@ -573,10 +590,11 @@ class LightMonApplet extends Applet.Applet {
             err = String(e);
         }
         if (ok) {
-            this._showMessage("„" + s.name + "“ (PID " + s.pid + ") beendet", false);
+            this._showMessage(_("“%1” (PID %2) ended", s.name, s.pid), false);
         } else {
-            this._showMessage("„" + s.name + "“ konnte nicht beendet werden"
-                + (/not permitted/i.test(err) ? ": keine Berechtigung" : ""), true);
+            this._showMessage(/not permitted/i.test(err)
+                ? _("Could not end “%1”: permission denied", s.name)
+                : _("Could not end “%1”", s.name), true);
         }
         this._clearSelection();
         this.sample();
@@ -601,6 +619,12 @@ class LightMonApplet extends Applet.Applet {
 
     on_applet_clicked() {
         this.menu.toggle();
+    }
+
+    on_applet_added_to_panel() {
+        // Cinnamon setzt den Sprachordner nach dem Konstruktor immer auf ~/.local/share/locale,
+        // bei systemweiter Installation liegen die Dateien aber in /usr/share/locale
+        bindTranslations(this.appletDir);
     }
 
     on_applet_removed_from_panel() {

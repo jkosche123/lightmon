@@ -1,0 +1,118 @@
+msgid ""
+msgstr ""
+"Project-Id-Version: lightmon\n"
+"Language: fr\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+msgid "Lightweight system monitor (CPU, RAM, temperature, network, top 10 processes) reading directly from /proc"
+msgstr "Moniteur système léger (CPU, RAM, température, réseau, 10 principaux processus) qui lit directement /proc"
+
+msgid "System usage"
+msgstr "Utilisation du système"
+
+msgid "Load"
+msgstr "Charge"
+
+msgid "Load %1"
+msgstr "Charge %1"
+
+msgid "Swap"
+msgstr "Swap"
+
+msgid "Swap %1"
+msgstr "Swap %1"
+
+msgid "Temperature"
+msgstr "Température"
+
+msgid "Network"
+msgstr "Réseau"
+
+msgid "Click to show top processes"
+msgstr "Cliquer pour afficher les principaux processus"
+
+msgid "Process"
+msgstr "Processus"
+
+msgid "Reading processes…"
+msgstr "Lecture des processus…"
+
+msgid "Copy PID"
+msgstr "Copier le PID"
+
+msgid "Copy PID %1"
+msgstr "Copier le PID %1"
+
+msgid "PID %1 copied"
+msgstr "PID %1 copié"
+
+msgid "End…"
+msgstr "Terminer…"
+
+msgid "End"
+msgstr "Terminer"
+
+msgid "Cancel"
+msgstr "Annuler"
+
+msgid "“%1” (PID %2)"
+msgstr "« %1 » (PID %2)"
+
+msgid "End “%1” (PID %2)?"
+msgstr "Terminer « %1 » (PID %2) ?"
+
+msgid "“%1” (PID %2) ended"
+msgstr "« %1 » (PID %2) terminé"
+
+msgid "Could not end “%1”"
+msgstr "Impossible de terminer « %1 »"
+
+msgid "Could not end “%1”: permission denied"
+msgstr "Impossible de terminer « %1 » : permission refusée"
+
+msgid "Could not end “%1”: %2"
+msgstr "Impossible de terminer « %1 » : %2"
+
+msgid "Right-click a row: copy PID / end process"
+msgstr "Clic droit sur une ligne : copier le PID / terminer"
+
+msgid "Click a row: copy PID / end process"
+msgstr "Clic sur une ligne : copier le PID / terminer"
+
+msgid "System Monitor"
+msgstr "Moniteur système"
+
+msgid "General"
+msgstr "Général"
+
+msgid "Interval (seconds):"
+msgstr "Intervalle (secondes) :"
+
+msgid "Display:"
+msgstr "Affichage :"
+
+msgid "Bars"
+msgstr "Barres"
+
+msgid "CPU temperature"
+msgstr "Température du CPU"
+
+msgid "Network ↓/↑"
+msgstr "Réseau ↓/↑"
+
+msgid "Refresh every"
+msgstr "Actualiser toutes les"
+
+msgid "seconds"
+msgstr "secondes"
+
+msgid "Show CPU temperature"
+msgstr "Afficher la température du CPU"
+
+msgid "Show network rate"
+msgstr "Afficher le débit réseau"
+
+msgid "Show bars next to values"
+msgstr "Afficher des barres à côté des valeurs"

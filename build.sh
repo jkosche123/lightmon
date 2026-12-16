@@ -3,7 +3,7 @@
 set -euo pipefail
 
 cd "$(dirname "$0")"
-VERSION="1.1"
+VERSION="1.2"
 PLUGIN_ID="local.lightmon"
 CINNAMON_UUID="lightmon@local"
 DIST="dist"
@@ -24,26 +24,45 @@ else
     exit 1
 fi
 
+if ! command -v python3 >/dev/null; then
+    echo "python3 nicht gefunden – wird für die Sprachdateien gebraucht" >&2
+    exit 1
+fi
+
 rm -rf "$DIST"
 mkdir -p "$DIST"
+DIST_ABS="$PWD/$DIST"
+
+# Quellen plus Sprachdateien aus po/ werden hier zusammengestellt und von dort gepackt
+STAGE="$(mktemp -d)"
+trap 'rm -rf "$STAGE"' EXIT
+for major in 5 6; do
+    cp -r "plasma$major" "$STAGE/"
+    python3 tools/build-locale.py "$STAGE/plasma$major/contents/locale" "plasma_applet_$PLUGIN_ID"
+done
+mkdir -p "$STAGE/share/cinnamon/applets"
+cp -r "cinnamon/$CINNAMON_UUID" "$STAGE/share/cinnamon/applets/"
+python3 tools/build-locale.py "$STAGE/share/locale" "$CINNAMON_UUID"
+find "$STAGE" -type d -exec chmod 755 {} +
+find "$STAGE" -type f -exec chmod 644 {} +
 
 build_plasmoid() {
     local major="$1"
-    local out="../$DIST/lightmon-plasma$major-$VERSION.plasmoid"
+    local out="$DIST_ABS/lightmon-plasma$major-$VERSION.plasmoid"
     if [ "$ZIPPER" = zip ]; then
-        (cd "plasma$major" && zip -qr "$out" metadata.json contents)
+        (cd "$STAGE/plasma$major" && zip -qr "$out" metadata.json contents)
     else
-        (cd "plasma$major" && bsdtar --format zip -cf "$out" metadata.json contents)
+        (cd "$STAGE/plasma$major" && bsdtar --format zip -cf "$out" metadata.json contents)
     fi
 }
 
-# Das Zip enthält den Ordner lightmon@local, zum Entpacken nach ~/.local/share/cinnamon/applets/
+# Das Zip enthält cinnamon/applets/lightmon@local und locale/, zum Entpacken nach ~/.local/share/
 build_cinnamon_zip() {
-    local out="../$DIST/lightmon-cinnamon-$VERSION.zip"
+    local out="$DIST_ABS/lightmon-cinnamon-$VERSION.zip"
     if [ "$ZIPPER" = zip ]; then
-        (cd cinnamon && zip -qr "$out" "$CINNAMON_UUID")
+        (cd "$STAGE/share" && zip -qr "$out" cinnamon locale)
     else
-        (cd cinnamon && bsdtar --format zip -cf "$out" "$CINNAMON_UUID")
+        (cd "$STAGE/share" && bsdtar --format zip -cf "$out" cinnamon locale)
     fi
 }
 
@@ -53,8 +72,8 @@ build_cinnamon_deb() {
     root="$(mktemp -d)"
     trap 'rm -rf "$root"' RETURN
 
-    mkdir -p "$root/DEBIAN" "$root/usr/share/cinnamon/applets"
-    cp -r "cinnamon/$CINNAMON_UUID" "$root/usr/share/cinnamon/applets/"
+    mkdir -p "$root/DEBIAN" "$root/usr"
+    cp -r "$STAGE/share" "$root/usr/"
     chmod 755 "$root"
     find "$root/usr" -type d -exec chmod 755 {} +
     find "$root/usr" -type f -exec chmod 644 {} +
@@ -69,9 +88,9 @@ Recommends: gnome-system-monitor
 Section: x11
 Priority: optional
 Installed-Size: $(du -sk "$root/usr" | cut -f1)
-Description: Leichtgewichtiger Systemmonitor für das Cinnamon-Panel
- Zeigt CPU-, RAM-Auslastung, CPU-Temperatur, Netzwerkrate und per Klick die
- Top-10-Prozesse direkt aus /proc und /sys an, ohne Hilfsprozesse.
+Description: Lightweight system monitor for the Cinnamon panel
+ Shows CPU and RAM usage, CPU temperature, network rate and, on click, the
+ top 10 processes. Reads /proc and /sys directly, without helper processes.
 EOF
     dpkg-deb --root-owner-group --build "$root" "$DIST/${name}_${VERSION}_all.deb" >/dev/null
 }
@@ -84,7 +103,7 @@ build_deb() {
     trap 'rm -rf "$root"' RETURN
 
     mkdir -p "$root/DEBIAN" "$root/usr/share/plasma/plasmoids/$PLUGIN_ID"
-    cp -r "plasma$major/metadata.json" "plasma$major/contents" "$root/usr/share/plasma/plasmoids/$PLUGIN_ID/"
+    cp -r "$STAGE/plasma$major/metadata.json" "$STAGE/plasma$major/contents" "$root/usr/share/plasma/plasmoids/$PLUGIN_ID/"
     chmod 755 "$root"
     find "$root/usr" -type d -exec chmod 755 {} +
     find "$root/usr" -type f -exec chmod 644 {} +
@@ -101,9 +120,9 @@ Replaces: $conflicts
 Section: kde
 Priority: optional
 Installed-Size: $(du -sk "$root/usr" | cut -f1)
-Description: Leichtgewichtiger Systemmonitor für das Plasma-$major-Panel
- Zeigt CPU-, RAM-Auslastung, CPU-Temperatur, Netzwerkrate und per Klick die
- Top-10-Prozesse direkt aus /proc und /sys an, ohne ksystemstats.
+Description: Lightweight system monitor for the Plasma $major panel
+ Shows CPU and RAM usage, CPU temperature, network rate and, on click, the
+ top 10 processes. Reads /proc and /sys directly, without ksystemstats.
 EOF
     dpkg-deb --root-owner-group --build "$root" "$DIST/${name}_${VERSION}_all.deb" >/dev/null
 }

@@ -3,7 +3,7 @@ import org.kde.plasma.configuration 2.0
 
 ConfigModel {
     ConfigCategory {
-        name: "Allgemein"
+        name: i18n("General")
         icon: "configure"
         source: "configGeneral.qml"
     }

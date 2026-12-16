@@ -5,22 +5,22 @@
         "min": 1,
         "max": 10,
         "step": 1,
-        "units": "Sekunden",
-        "description": "Aktualisierung alle"
+        "units": "seconds",
+        "description": "Refresh every"
     },
     "showTemp": {
         "type": "switch",
         "default": true,
-        "description": "CPU-Temperatur anzeigen"
+        "description": "Show CPU temperature"
     },
     "showNet": {
         "type": "switch",
         "default": false,
-        "description": "Netzwerkrate anzeigen"
+        "description": "Show network rate"
     },
     "showBars": {
         "type": "switch",
         "default": true,
-        "description": "Balken neben den Werten anzeigen"
+        "description": "Show bars next to values"
     }
 }
