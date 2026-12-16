@@ -74,3 +74,7 @@ Danach Rechtsklick aufs Panel → *Applets* → „LightMon“ hinzufügen. Eins
 
 - `plasma5/`, `plasma6/` und `cinnamon/` sind getrennte Pakete mit gleichem Verhalten. `parse.js` muss in allen dreien identisch sein (prüfen `build.sh` und die Tests); `FullView.qml` unterscheidet sich nur in den Import-Zeilen und der Signal-Handler-Syntax.
 - Ubuntu sperrt plasmashell per AppArmor ein. Wird plasmashell aus einer Umgebung mit gesetztem *no_new_privs* gestartet (z. B. aus einer Sandbox), darf es keine Programme mehr starten und LightMon zeigt 0 %. Neustart deshalb über `systemctl --user restart plasma-plasmashell.service`.
+
+## Lizenz
+
+GPL-2.0-or-later: GNU General Public License, Version 2 oder (nach Wahl) jede spätere Version. Der Text steht in [LICENSE](LICENSE).
