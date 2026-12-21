@@ -176,3 +176,27 @@ msgstr "Descendre"
 
 msgid "Top 10 processes"
 msgstr "10 processus principaux"
+
+msgid "Automatic"
+msgstr "Automatique"
+
+msgid "Automatic → %1"
+msgstr "Automatique → %1"
+
+msgid "CPU %1 %"
+msgstr "CPU %1 %"
+
+msgid "one core at %1 %"
+msgstr "un cœur à %1 %"
+
+msgid "hold %1 s"
+msgstr "maintien %1 s"
+
+msgid "no load"
+msgstr "aucune charge"
+
+msgid "Automatic power profile turned off"
+msgstr "Profil d’énergie automatique désactivé"
+
+msgid "The power profile was changed elsewhere to “%1”."
+msgstr "Le profil d’énergie a été changé ailleurs en « %1 »."

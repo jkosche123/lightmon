@@ -96,5 +96,9 @@
     "showPower": {
         "type": "generic",
         "default": true
+    },
+    "autoProfile": {
+        "type": "generic",
+        "default": false
     }
 }

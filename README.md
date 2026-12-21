@@ -6,7 +6,7 @@ Liest pro Takt einmal `/proc` und `/sys` – unter Plasma per `cat` ohne ksystem
 **Klick aufs Widget** öffnet ein Popup mit:
 
 - Kennzahlen: CPU (mit Load), RAM, Temperatur (mit Swap), Netz ↓/↑, jeweils mit Verlaufskurve der letzten Minute
-- Umschalter für das Energieprofil
+- Umschalter für das Energieprofil, auch mit Automatik nach CPU-Last
 - **Top-10-Prozesse** mit PID, Name, CPU und RAM, sortierbar per Klick auf „CPU“ bzw. „RAM“
   - CPU = aktueller Anteil an der Gesamt-CPU (alle Kerne) seit der letzten Messung, nicht der Durchschnitt seit Prozessstart
   - Maus über einer Zeile zeigt die vollständige Befehlszeile
@@ -15,9 +15,33 @@ Liest pro Takt einmal `/proc` und `/sys` – unter Plasma per `cat` ohne ksystem
 
 **Energieprofil:** Das aktive Profil steht immer als Symbol im Panel (Blatt = Energiesparen, Halbkreis = Ausgewogen, Rakete = Leistung; grün, neutral bzw. orange) und mit Namen im Tooltip. **Linksklick aufs Symbol** schaltet reihum zum nächsten Profil, **Rechtsklick aufs Widget** bietet alle zur Auswahl. Voraussetzung ist der `power-profiles-daemon` (oder `tuned-ppd`); angeboten werden nur Profile, die der Rechner unterstützt. Ohne den Dienst zeigt LightMon nur den Namen des CPU-Governors an, denn den darf nur root ändern.
 
+**Automatik:** Als vierter Eintrag neben den drei Profilen (im Popup, im Rechtsklick-Menü und beim Durchklicken des Symbols: Automatik → Energiesparen → Ausgewogen → Leistung → Automatik) wählt LightMon das Profil selbst nach der CPU-Last. Im Panel trägt das Symbol dann ein kleines „A“, Tooltip und Popup zeigen z. B. „Automatik → Leistung (CPU 63 %)“.
+
+| Lage | Profil |
+|---|---|
+| keine Last: alle Kerne zusammen unter 10 % und kein Kern über 60 % | Energiesparen |
+| ab 10 % gesamt oder ein Kern ab 60 %, 4 s lang | Ausgewogen |
+| ab 40 % gesamt oder ein Kern ab 90 %, 6 s lang | Leistung |
+
+- **Hysterese:** Hoch geht es nach 4 bzw. 6 s anhaltender Last, kurze Spitzen (z. B. ein Programmstart) schalten nichts um. Leistung bleibt 30 s nach der letzten hohen Messung, danach kommt Ausgewogen. Energiesparen folgt erst nach 60 s ohne Last. Der Grund zeigt währenddessen einen Countdown („Nachlauf noch 14 s“).
+- **Ein Kern reicht:** Auf vielen Kernen (24 Threads beim Ryzen 9 5900X) macht ein voll ausgelasteter Thread nur gut 4 % Gesamtlast aus. Deshalb zählt auch der am stärksten ausgelastete Kern, der Grund lautet dann z. B. „ein Kern bei 97 %“.
+- **Aus:** Ein von Hand gewähltes Profil schaltet die Automatik aus. Das gilt auch, wenn ein anderes Programm (z. B. Plasmas Energieverwaltung) das Profil umstellt: LightMon merkt das bei der nächsten Abfrage (unter Plasma spätestens nach 10 s), schaltet die Automatik aus und meldet es.
+- Die Einstellung bleibt über Neustarts erhalten. Lässt sich das Profil nicht setzen (z. B. weil die Sitzung gerade nicht aktiv ist), versucht es die Automatik nach 30 s still erneut.
+- Schwellen und Zeiten stehen in `parse.js` in `autoConfig`, die Entscheidung trifft `autoStep()`. Die Tests spielen Lastverläufe ohne echten Rechner durch.
+- Mehrere LightMon-Widgets mit eingeschalteter Automatik stören sich: Der erste Wechsel des einen schaltet die Automatik des anderen aus. Also nur in einem Widget einschalten.
+
+*Warum im Widget und nicht als systemd-User-Dienst?* Der power-profiles-daemon erlaubt jedem Benutzer der aktiven Sitzung den Wechsel ohne Passwort (polkit `switch-profile`: `allow_active=yes`). Root braucht also keiner der beiden Wege, auch ein User-Dienst dürfte umschalten (geprüft mit `systemd-run --user`). Für das Widget spricht:
+
+- LightMon liest `/proc/stat` ohnehin in jedem Takt. Die Automatik kostet keinen zusätzlichen Prozess und keine zweite Messung.
+- Keine Installation neben dem `.plasmoid`, keine Unit-Dateien.
+- Dieselbe getestete `parse.js` gilt für Plasma 5, Plasma 6 und Cinnamon. Ein Dienst bräuchte die Logik ein zweites Mal in einer anderen Sprache.
+- Ein- und Ausschalten und Anzeige bleiben an einer Stelle.
+
+Ein User-Dienst liefe ebenfalls nur, solange du angemeldet bist. Er brächte nur dann etwas, wenn plasmashell abstürzt oder das Widget nicht im Panel steht. Dann bleibt einfach das zuletzt gesetzte Profil aktiv, bis das Widget wieder läuft.
+
 **Akkubetrieb:** Neben dem Symbol steht der aktuelle Verbrauch in Watt, sofern der Akku ihn meldet (abschaltbar).
 
-**Was wohin:** In den Einstellungen legst du fest, welche Werte im Panel und im Popup stehen und in welcher Reihenfolge. Vier Vorlagen gibt es zum Anklicken – „Standard“, „Kompakt“ (nur Balken, Temperatur und Symbol; die Zahlen stehen im Tooltip), „Nur Text“ und „Alles“ –, darunter lässt sich jeder Wert einzeln ein- und ausschalten und verschieben. Im Popup gilt die Reihenfolge für die Kacheln, die Prozessliste steht immer unten. Jeder Wert hat einen festen Platz, damit im Panel nichts springt.
+**Was wohin:** In den Einstellungen legst du fest, welche Werte im Panel und im Popup stehen und in welcher Reihenfolge. Vier Vorlagen gibt es zum Anklicken – „Standard“, „Kompakt“ (nur Balken, Temperatur und Symbol; die Zahlen stehen im Tooltip), „Nur Text“ und „Alles“ –, darunter lässt sich jeder Wert einzeln ein- und ausschalten und verschieben. Im Popup gilt die Reihenfolge für die Kacheln, die Prozessliste steht immer unten. Jeder Wert hat einen festen Platz, damit im Panel nichts springt. Das gilt auch beim Wechsel des Energieprofils und der Automatik: Das Symbol behält seinen Platz, bis zur ersten Abfrage als leerer Platzhalter. Das „A“ der Automatik liegt über dem Symbol und braucht keinen eigenen Platz. Ohne power-profiles-daemon ist der Governor-Text so breit wie der längste Name („conservative“), die Temperatur zeigt vor der ersten Messung „–°“. Ausgeblendet wird nur, was es gar nicht gibt (kein Sensor), und der Verbrauch, solange der Akku nicht entlädt.
 
 Die Prozessliste wird nur gelesen, solange das Popup offen ist, und auch dann nur etwa alle 4 Sekunden – im Panel bleibt es unter Plasma bei einem `cat` pro Takt. Das Energieprofil fragt Plasma alle 10 Sekunden per `busctl` ab (und sofort beim Öffnen des Popups), Cinnamon wird vom Dienst benachrichtigt.
 
@@ -45,8 +69,8 @@ node --test
 **Jede Distribution (empfohlen):** `.plasmoid` über *Miniprogramme hinzufügen → Neue Miniprogramme holen → Aus lokaler Datei installieren*, oder:
 
 ```bash
-kpackagetool6 -t Plasma/Applet -i dist/lightmon-plasma6-1.4.plasmoid   # Plasma 6
-kpackagetool5 -t Plasma/Applet -i dist/lightmon-plasma5-1.4.plasmoid   # Plasma 5
+kpackagetool6 -t Plasma/Applet -i dist/lightmon-plasma6-1.5.plasmoid   # Plasma 6
+kpackagetool5 -t Plasma/Applet -i dist/lightmon-plasma5-1.5.plasmoid   # Plasma 5
 ```
 
 Update: `-u` statt `-i`.
@@ -54,7 +78,7 @@ Update: `-u` statt `-i`.
 **Debian / Ubuntu / KDE neon (systemweit):**
 
 ```bash
-sudo apt install ./dist/lightmon-plasma6_1.4_all.deb
+sudo apt install ./dist/lightmon-plasma6_1.5_all.deb
 ```
 
 **CachyOS / Arch (systemweit):**
@@ -68,13 +92,13 @@ Danach `plasmashell` neu starten (bzw. ab- und anmelden) und das Widget „Light
 **Linux Mint / Cinnamon:**
 
 ```bash
-sudo apt install ./dist/lightmon-cinnamon_1.4_all.deb
+sudo apt install ./dist/lightmon-cinnamon_1.5_all.deb
 ```
 
 oder ohne Root das Zip nach `~/.local/share/` entpacken (enthält Applet und Sprachdateien):
 
 ```bash
-unzip dist/lightmon-cinnamon-1.4.zip -d ~/.local/share/
+unzip dist/lightmon-cinnamon-1.5.zip -d ~/.local/share/
 ```
 
 Danach Rechtsklick aufs Panel → *Applets* → „LightMon“ hinzufügen. Einstellungen über Rechtsklick aufs Applet → *Konfigurieren*.

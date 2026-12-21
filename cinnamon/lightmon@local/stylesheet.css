@@ -1,6 +1,6 @@
 /* Panel */
 .lightmon-panel {
-    spacing: 8px;
+    spacing: 4px;
 }
 .lightmon-metric {
     spacing: 3px;
@@ -13,6 +13,12 @@
 }
 .lightmon-power-performance {
     color: #f67400;
+}
+.lightmon-auto-badge {
+    font-size: 0.6em;
+    font-weight: bold;
+    color: #3daee9;
+    margin-left: -6px;
 }
 .lightmon-bar-track {
     width: 4px;

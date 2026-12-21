@@ -194,13 +194,15 @@ ColumnLayout {
         Layout.fillWidth: true
         spacing: Kirigami.Units.smallSpacing
 
+        // die Profile und als vierter Eintrag die Automatik
         Repeater {
-            model: view.lm.powerProfiles
+            model: view.lm.powerProfiles.concat(["auto"])
 
             delegate: Rectangle {
                 id: segment
                 required property string modelData
-                readonly property bool active: modelData === view.lm.powerProfile
+                readonly property bool active: modelData === "auto" ? view.lm.autoOn
+                    : !view.lm.autoOn && modelData === view.lm.powerProfile
                 Layout.fillWidth: true
                 Layout.preferredWidth: 1
                 implicitHeight: segmentRow.implicitHeight + Kirigami.Units.smallSpacing * 2
@@ -235,10 +237,19 @@ ColumnLayout {
                     anchors.fill: parent
                     hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
-                    onClicked: view.lm.setPowerProfile(segment.modelData)
+                    onClicked: view.lm.chooseProfile(segment.modelData)
                 }
             }
         }
+    }
+    // "Automatik → Leistung (CPU 63 %)"
+    PlasmaComponents3.Label {
+        visible: profileSwitch.visible && view.lm.autoOn
+        text: view.lm.profileStatus(true)
+        font.pointSize: view.smallPointSize
+        opacity: 0.7
+        elide: Text.ElideRight
+        Layout.fillWidth: true
     }
 
     // Kopfzeile der Prozessliste

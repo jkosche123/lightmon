@@ -72,6 +72,7 @@ function loadParse(dir) {
     const src = readText(dir + "/parse.js").replace(/^\.pragma library\s*/, "");
     return new Function(src
         + "\nreturn { parse: parse, cpuPercent: cpuPercent, topProcesses: topProcesses, knownProfiles: knownProfiles,"
+        + " corePeak: corePeak, autoInit: autoInit, autoStep: autoStep, nextProfileChoice: nextProfileChoice,"
         + " historyAdd: historyAdd, sparkline: sparkline, layoutItems: layoutItems, itemKeys: itemKeys,"
         + " formatBytes: formatBytes, formatRate: formatRate };")();
 }
@@ -192,6 +193,16 @@ class LightMonApplet extends Applet.Applet {
         this.settings.bind("showBars", "showBars", () => this._updatePanel());
         this.settings.bind("compact", "compact", () => this._updatePanel());
         this.settings.bind("items", "storedItems", () => this._onItemsChanged());
+        // Automatik: wählt das Profil je nach CPU-Last (Logik in parse.js, autoStep)
+        this.autoProfile = false;
+        this.autoState = null;
+        this.autoReason = null;
+        // Profil, das unter der Automatik zuletzt sicher galt; weicht das echte davon ab, hat es jemand anders gewählt
+        this.autoApplied = "";
+        // Ziel eines laufenden Wechsels der Automatik; solange gesetzt, schickt sie keinen weiteren
+        this.autoPending = "";
+        this.autoRetryAt = 0;
+        this.settings.bind("autoProfile", "autoProfile", () => this._onAutoChanged());
         this._loadItems();
 
         this.tempFile = findTempFile();
@@ -218,6 +229,8 @@ class LightMonApplet extends Applet.Applet {
         this._buildPanel(orientation);
         this._buildMenu(orientation);
         this.powerProxy = null;
+        // erst nach der Suche nach dem power-profiles-daemon steht fest, ob Symbol oder Governor-Text
+        this.powerChecked = false;
         this.powerItems = [];
         this.powerProfiles = [];
         this._applyItems();
@@ -237,11 +250,14 @@ class LightMonApplet extends Applet.Applet {
         this.netLabel = new St.Label({ y_align: Clutter.ActorAlign.CENTER });
         // Aktives Energieprofil, ohne power-profiles-daemon der Name des CPU-Governors
         this.powerIcon = new St.Icon({ style_class: "lightmon-power-icon", icon_type: St.IconType.SYMBOLIC,
-            y_align: Clutter.ActorAlign.CENTER, visible: false });
+            gicon: Gio.icon_new_for_string(this.appletDir + "/icons/balanced-symbolic.svg"),
+            y_align: Clutter.ActorAlign.CENTER, visible: false, opacity: 0 });
         this.powerLabel = new St.Label({ y_align: Clutter.ActorAlign.CENTER, visible: false });
+        // kleines "A" neben dem Symbol: die Automatik hat dieses Profil gewählt
+        this.autoBadge = new St.Label({ text: "A", style_class: "lightmon-auto-badge", y_align: Clutter.ActorAlign.END, visible: false });
         this.wattsLabel = new St.Label({ y_align: Clutter.ActorAlign.CENTER, visible: false });
         this.panelParts = {
-            power: [this.powerIcon, this.powerLabel], cpu: [this.cpuMetric.actor], mem: [this.memMetric.actor],
+            power: [this.powerIcon, this.autoBadge, this.powerLabel], cpu: [this.cpuMetric.actor], mem: [this.memMetric.actor],
             temp: [this.tempLabel], net: [this.netLabel], watts: [this.wattsLabel]
         };
         for (const key in this.panelParts) {
@@ -279,9 +295,10 @@ class LightMonApplet extends Applet.Applet {
         this.cpuMetric.actor.visible = !!this.inPanel.cpu;
         this.memMetric.actor.visible = !!this.inPanel.mem;
 
-        this.tempLabel.visible = !!this.inPanel.temp && !isNaN(v.temp);
+        // nur ausblenden, wenn es gar keinen Sensor gibt; bis zur ersten Messung ein Platzhalter
+        this.tempLabel.visible = !!this.inPanel.temp && this.tempFile !== "";
         if (this.tempLabel.visible) {
-            setStableText(this.tempLabel, v.temp.toFixed(0) + "°", "100°");
+            setStableText(this.tempLabel, isNaN(v.temp) ? "–°" : v.temp.toFixed(0) + "°", "100°");
             this.tempLabel.style_class = tempTextClass(v.temp);
         }
         this.netLabel.visible = !!this.inPanel.net;
@@ -290,8 +307,9 @@ class LightMonApplet extends Applet.Applet {
             setStableText(this.netLabel, "↓" + this.P.formatRate(v.rxRate) + sep + "↑" + this.P.formatRate(v.txRate),
                 this.vertical ? "" : "↓999.9 MiB/s ↑999.9 MiB/s");
         }
-        this.powerLabel.visible = !!this.inPanel.power && !this.powerIcon.visible && !!(v.powerProfile || v.governor);
-        this.powerLabel.set_text(v.powerProfile || v.governor);
+        // ohne power-profiles-daemon der Governor als Text, mit fester Breite
+        this.powerLabel.visible = !!this.inPanel.power && this._powerTextMode();
+        if (this.powerLabel.visible) setStableText(this.powerLabel, v.governor || "–", "conservative");
         this.wattsLabel.visible = !!this.inPanel.watts && !isNaN(v.watts);
         setStableText(this.wattsLabel, v.watts.toFixed(1) + " W", "99.9 W");
         this._updateTooltip();
@@ -317,10 +335,10 @@ class LightMonApplet extends Applet.Applet {
         if (!isNaN(v.temp)) rows.push(_("Temperature") + ": " + v.temp.toFixed(0) + " °C");
         rows.push(_("Network") + ": ↓ " + P.formatRate(v.rxRate) + "  ↑ " + P.formatRate(v.txRate));
         if (!isNaN(v.watts)) rows.push(_("Power draw") + ": " + v.watts.toFixed(1) + " W");
-        if (v.powerProfile) rows.push(_("Power profile") + ": " + this._profileName(v.powerProfile));
+        if (v.powerProfile) rows.push(_("Power profile") + ": " + this._profileStatus(true));
         else if (v.governor) rows.push(_("CPU governor") + ": " + v.governor);
         rows.push("", _("Click to show top processes"));
-        if (this.powerIcon.visible) rows.push(_("Click the symbol to switch the power profile"));
+        if (this.powerProfiles.indexOf(v.powerProfile) >= 0) rows.push(_("Click the symbol to switch the power profile"));
         return rows.join("\n");
     }
 
@@ -359,10 +377,22 @@ class LightMonApplet extends Applet.Applet {
         this.hintLabel.visible = !!this.inPopup.procs;
     }
 
+    // Ohne power-profiles-daemon steht der Governor als Text da
+    _powerTextMode() {
+        return this.powerChecked && this.powerProfiles.length === 0;
+    }
+
+    // Symbol und "A" behalten ihren Platz, auch solange das Profil noch unbekannt ist oder die Automatik aus ist,
+    // damit das Panel nicht die Breite ändert
     _updatePowerVisibility() {
         const known = this.powerProfiles.indexOf(this.values.powerProfile) >= 0;
-        this.powerIcon.visible = !!this.inPanel.power && known;
+        this.powerIcon.visible = !!this.inPanel.power && !this._powerTextMode();
+        this.powerIcon.opacity = known ? 255 : 0;
+        this.autoBadge.visible = this.powerIcon.visible;
+        this.autoBadge.opacity = this._autoOn() ? 255 : 0;
         this.powerTitle.visible = this.powerSwitch.visible = !!this.inPopup.power && this.powerProfiles.length > 0;
+        this.autoLabel.visible = this.powerSwitch.visible && this._autoOn();
+        if (this.autoLabel.visible) this.autoLabel.set_text(this._profileStatus(true));
     }
 
     // Kacheln in der eingestellten Reihenfolge, ab fünf in zwei Zeilen zu je drei Plätzen
@@ -401,7 +431,12 @@ class LightMonApplet extends Applet.Applet {
                     this._connectPower(index + 1);
                     return;
                 }
-                if (!proxy) return;
+                this.powerChecked = true;
+                if (!proxy) {
+                    this._updatePowerVisibility();
+                    this._updatePanel();
+                    return;
+                }
                 this.powerProxy = proxy;
                 this.powerSignals = [
                     proxy.connect("g-properties-changed", () => this._updatePower()),
@@ -418,6 +453,16 @@ class LightMonApplet extends Applet.Applet {
         const current = active ? active.unpack() : "";
         this.values.powerProfile = current;
         this.powerProfiles = available;
+        if (this._autoOn() && this.autoPending === "" && current !== "") {
+            // hat jemand anderes (z. B. die Energieverwaltung) das Profil gewählt, geht die Automatik aus
+            if (this.autoApplied === "") this.autoApplied = current;
+            else if (current !== this.autoApplied) {
+                this.settings.setValue("autoProfile", false);
+                this.autoProfile = false;
+                Main.notify(_("Automatic power profile turned off"),
+                    _("The power profile was changed elsewhere to “%1”.", this._profileName(current)));
+            }
+        }
         if (available.indexOf(current) >= 0) {
             this.powerIcon.set_gicon(this._profileGicon(current));
             this.powerIcon.style_class = "lightmon-power-icon lightmon-power-" + current;
@@ -429,6 +474,9 @@ class LightMonApplet extends Applet.Applet {
     }
 
     _profileGicon(profile) {
+        if (profile === "auto") {
+            return new Gio.ThemedIcon({ names: ["automated-tasks-symbolic", "emblem-synchronizing-symbolic", "view-refresh-symbolic"] });
+        }
         return Gio.icon_new_for_string(this.appletDir + "/icons/" + profile + "-symbolic.svg");
     }
 
@@ -436,7 +484,60 @@ class LightMonApplet extends Applet.Applet {
         if (profile === "power-saver") return _("Power saver");
         if (profile === "balanced") return _("Balanced");
         if (profile === "performance") return _("Performance");
+        if (profile === "auto") return _("Automatic");
         return profile;
+    }
+
+    _autoOn() {
+        return !!this.autoProfile && this.powerProfiles.length > 0 && !!this.powerProxy;
+    }
+
+    _onAutoChanged() {
+        this.autoState = null;
+        this.autoReason = null;
+        this.autoApplied = this.values.powerProfile;
+        if (this.powerProxy) this._updatePower();
+    }
+
+    // Kurzer Grund für die Wahl der Automatik
+    _autoReasonText(reason) {
+        if (!reason) return "";
+        if (reason.code === "load") return _("CPU %1 %", String(reason.value));
+        if (reason.code === "core") return _("one core at %1 %", String(reason.value));
+        if (reason.code === "hold") return _("hold %1 s", String(reason.value));
+        return _("no load");
+    }
+
+    // "Automatik → Leistung (CPU 63 %)" bzw. nur der Name des Profils
+    _profileStatus(withReason) {
+        const name = this._profileName(this.values.powerProfile);
+        if (!this._autoOn()) return name;
+        const text = _("Automatic → %1", name);
+        const why = this._autoReasonText(this.autoReason);
+        return withReason && why !== "" ? text + " (" + why + ")" : text;
+    }
+
+    // Ein Schritt der Automatik pro Messung (Zeiten in ms); schaltet nur, wenn sich ihre Wahl vom aktiven Profil unterscheidet
+    _runAuto(now, dt, total, peak) {
+        const current = this.values.powerProfile;
+        if (current === "") return;
+        if (!this.autoState) this.autoState = this.P.autoInit(current);
+        const r = this.P.autoStep(this.autoState, { time: now, dt: dt, total: total, peak: peak }, this.powerProfiles);
+        this.autoState = r.state;
+        this.autoReason = r.reason;
+        if (r.profile !== current && this.autoPending === "" && now >= this.autoRetryAt) this._setPowerProfile(r.profile, true);
+        if (this.autoLabel.visible) this.autoLabel.set_text(this._profileStatus(true));
+    }
+
+    // Auswahl von Hand: "auto" schaltet die Automatik ein, ein Profil schaltet sie aus
+    _chooseProfile(choice) {
+        const auto = choice === "auto";
+        if (!!this.autoProfile !== auto) {
+            this.autoProfile = auto;
+            this.settings.setValue("autoProfile", auto);
+            this._onAutoChanged();
+        }
+        if (!auto) this._setPowerProfile(choice);
     }
 
     // Oben im Rechtsklick-Menü: Überschrift, Profile (das aktive ist markiert), Trennlinie
@@ -447,10 +548,11 @@ class LightMonApplet extends Applet.Applet {
         const title = new PopupMenu.PopupMenuItem(_("Power profile"), { reactive: false });
         title.label.add_style_class_name("lightmon-menu-title");
         this.powerItems.push(title);
-        for (const profile of available) {
+        const auto = this._autoOn();
+        for (const profile of available.concat(["auto"])) {
             const item = new PopupMenu.PopupMenuItem(this._profileName(profile));
-            item.setShowDot(profile === current);
-            item.connect("activate", () => this._setPowerProfile(profile));
+            item.setShowDot(profile === "auto" ? auto : !auto && profile === current);
+            item.connect("activate", () => this._chooseProfile(profile));
             this.powerItems.push(item);
         }
         this.powerItems.push(new PopupMenu.PopupSeparatorMenuItem());
@@ -460,22 +562,26 @@ class LightMonApplet extends Applet.Applet {
     // Umschalter im Popup
     _buildPowerSwitch(available, current) {
         this.powerSwitch.destroy_all_children();
-        for (const profile of available) {
+        if (available.length === 0) return;
+        const auto = this._autoOn();
+        // die Profile und als vierter Eintrag die Automatik
+        for (const profile of available.concat(["auto"])) {
+            const active = profile === "auto" ? auto : !auto && profile === current;
             const content = new St.BoxLayout({ style_class: "lightmon-switch-content" });
             content.add_child(new St.Icon({ gicon: this._profileGicon(profile), icon_type: St.IconType.SYMBOLIC,
                 style_class: "lightmon-power-icon lightmon-power-" + profile, y_align: Clutter.ActorAlign.CENTER }));
             content.add_child(ellipsize(new St.Label({ text: this._profileName(profile), y_align: Clutter.ActorAlign.CENTER })));
             const button = new St.Button({ x_expand: true, can_focus: true,
-                style_class: "lightmon-button lightmon-switch-button" + (profile === current ? " lightmon-switch-active" : "") });
+                style_class: "lightmon-button lightmon-switch-button" + (active ? " lightmon-switch-active" : "") });
             button.set_child(content);
-            button.connect("clicked", () => this._setPowerProfile(profile));
+            button.connect("clicked", () => this._chooseProfile(profile));
             this.powerSwitch.add_child(button);
         }
     }
 
     // Trefferfläche: das Symbol samt halbem Abstand zum Nachbarn, über die ganze Panelhöhe bzw. -breite
     _isOnPowerIcon(event) {
-        if (!event || !this.powerIcon.visible) return false;
+        if (!event || !this.powerIcon.visible || this.powerProfiles.indexOf(this.values.powerProfile) < 0) return false;
         const axis = this.vertical ? 1 : 0;
         const start = this.powerIcon.get_transformed_position()[axis];
         const size = this.powerIcon.get_transformed_size()[axis];
@@ -483,19 +589,29 @@ class LightMonApplet extends Applet.Applet {
         return pos >= start - CLICK_MARGIN && pos <= start + size + CLICK_MARGIN;
     }
 
-    // Klick aufs Symbol: reihum zum nächsten Profil
+    // Klick aufs Symbol: reihum Automatik → Energiesparen → Ausgewogen → Leistung
     _nextPowerProfile() {
-        const i = this.powerProfiles.indexOf(this.values.powerProfile);
-        this._setPowerProfile(this.powerProfiles[(i + 1) % this.powerProfiles.length]);
+        this._chooseProfile(this.P.nextProfileChoice(this._autoOn() ? "auto" : this.values.powerProfile, this.powerProfiles));
     }
 
-    _setPowerProfile(profile) {
+    _setPowerProfile(profile, fromAuto = false) {
+        if (this.powerProfiles.indexOf(profile) < 0) return;
+        if (fromAuto) this.autoPending = profile;
         const args = new GLib.Variant("(ssv)", [this.powerProxy.g_interface_name, "ActiveProfile", new GLib.Variant("s", profile)]);
         this.powerProxy.call("org.freedesktop.DBus.Properties.Set", args, Gio.DBusCallFlags.NONE, -1, null, (proxy, result) => {
+            let error = null;
             try {
                 proxy.call_finish(result);
             } catch (e) {
-                Main.notifyError(_("Could not switch the power profile"), e.message);
+                error = e;
+            }
+            if (fromAuto) {
+                this.autoPending = "";
+                if (!error) this.autoApplied = profile;
+                // die Automatik versucht es still später noch einmal
+                else this.autoRetryAt = GLib.get_monotonic_time() / 1000 + 30000;
+            } else if (error) {
+                Main.notifyError(_("Could not switch the power profile"), error.message);
             }
         });
     }
@@ -553,6 +669,7 @@ class LightMonApplet extends Applet.Applet {
             v.txRate = Math.max(0, (cur.netTx - this.prev.netTx) / dt);
             this._remember("cpu", now, v.cpu);
             this._remember("net", now, v.rxRate + v.txRate);
+            if (this._autoOn()) this._runAuto(now * 1000, dt * 1000, v.cpu, this.P.corePeak(this.prev, cur));
         }
         this.prev = cur;
         this.prevTime = now;
@@ -634,8 +751,11 @@ class LightMonApplet extends Applet.Applet {
         this.powerTitle = new St.Label({ text: _("Power profile"), style_class: "lightmon-small lightmon-dim", visible: false });
         this.powerSwitch = new St.BoxLayout({ style_class: "lightmon-switch", x_expand: true, visible: false });
         equalWidths(this.powerSwitch);
+        // "Automatik → Leistung (CPU 63 %)"
+        this.autoLabel = new St.Label({ style_class: "lightmon-small lightmon-dim", visible: false });
         box.add_child(this.powerTitle);
         box.add_child(this.powerSwitch);
+        box.add_child(this.autoLabel);
 
         this.procBox = new St.BoxLayout({ vertical: true, style_class: "lightmon-procs", x_expand: true });
         box.add_child(this.procBox);

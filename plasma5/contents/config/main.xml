@@ -26,5 +26,9 @@
         <entry name="compact" type="Bool">
             <default>false</default>
         </entry>
+        <!-- Automatik: Energieprofil je nach CPU-Last -->
+        <entry name="autoProfile" type="Bool">
+            <default>false</default>
+        </entry>
     </group>
 </kcfg>

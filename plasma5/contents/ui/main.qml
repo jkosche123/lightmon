@@ -18,6 +18,8 @@ Item {
     readonly property int powerIntervalMs: 10000
 
     property string tempFile: ""
+    // Sensor- und Akkusuche ist durch
+    property bool probed: false
     property int pageSize: 4096
     property var prev: null
     property double prevTime: 0
@@ -46,6 +48,17 @@ Item {
     // zählt Wechsel, damit eine noch laufende Abfrage den neuen Wert nicht überschreibt
     property int powerChanges: 0
     property string governor: ""
+
+    // Automatik: wählt das Profil je nach CPU-Last (Logik in parse.js, autoStep)
+    readonly property bool autoOn: plasmoid.configuration.autoProfile && powerProfiles.length > 0
+    property var autoState: null
+    property var autoReason: null
+    // Profil, das unter der Automatik zuletzt sicher galt; weicht das echte davon ab, hat es jemand anders gewählt
+    property string autoApplied: ""
+    // Ziel eines laufenden Wechsels der Automatik; solange gesetzt, schickt sie keinen weiteren
+    property string autoPending: ""
+    // nach einem gescheiterten Wechsel erst später wieder versuchen (z. B. wenn die Sitzung nicht aktiv ist)
+    property double autoRetryAt: 0
 
     // Entladeleistung des Akkus, NaN am Netz oder ohne Akku
     property string batteryFiles: ""
@@ -135,6 +148,7 @@ Item {
                 var ps = parseInt(lines[1], 10);
                 if (ps > 0) root.pageSize = ps;
                 root.batteryFiles = (lines[2] || "").trim();
+                root.probed = true;
                 poll.start();
                 root.sample();
             } else {
@@ -195,6 +209,13 @@ Item {
     }
 
     onPowerProfileChanged: syncProfileMenu()
+    onAutoOnChanged: {
+        autoState = null;
+        autoReason = null;
+        autoApplied = powerProfile;
+        syncProfileMenu();
+        refreshTooltip();
+    }
     onHoveredChanged: refreshTooltip()
 
     function sample(forceProcs) {
@@ -230,6 +251,7 @@ Item {
             txRate = Math.max(0, (cur.netTx - prev.netTx) / dt);
             cpuHistory = Parse.historyAdd(cpuHistory, now, cpu, historySpan);
             netHistory = Parse.historyAdd(netHistory, now, rxRate + txRate, historySpan);
+            if (autoOn) runAuto(now, now - prevTime, cpu, Parse.corePeak(prev, cur));
         }
         if (expanded && cur.procs) {
             procPrev = procCur;
@@ -315,6 +337,7 @@ Item {
                 powerService = out.split(" ")[0];
                 powerProfiles = profiles;
                 createProfileMenu();
+                syncProfileMenu();
             }
             powerProbed = true;
             if (powerService !== "") queryPower();
@@ -326,24 +349,83 @@ Item {
         if (powerService === "") return;
         var changes = powerChanges;
         aux.run("busctl --system --timeout=2 get-property " + powerTarget + " ActiveProfile", function (data) {
-            if (changes === powerChanges) powerProfile = Parse.parse(data["stdout"] || "").powerProfile;
+            if (changes !== powerChanges) return;
+            var profile = Parse.parse(data["stdout"] || "").powerProfile;
+            if (profile === "") return;
+            powerProfile = profile;
+            if (autoOn && autoPending === "") {
+                // hat jemand anderes (z. B. Plasmas Energieverwaltung) das Profil gewählt, geht die Automatik aus
+                if (autoApplied === "") autoApplied = profile;
+                else if (profile !== autoApplied) {
+                    plasmoid.configuration.autoProfile = false;
+                    notify(i18n("Automatic power profile turned off"),
+                        i18n("The power profile was changed elsewhere to “%1”.", profileName(profile)), "dialog-information");
+                }
+            }
             refreshTooltip();
         });
     }
 
-    function setPowerProfile(profile) {
+    // Auswahl von Hand: "auto" schaltet die Automatik ein, ein Profil schaltet sie aus
+    function chooseProfile(choice) {
+        if (choice === "auto") {
+            plasmoid.configuration.autoProfile = true;
+            syncProfileMenu();
+            return;
+        }
+        plasmoid.configuration.autoProfile = false;
+        setPowerProfile(choice);
+    }
+
+    function setPowerProfile(profile, fromAuto) {
         if (powerProfiles.indexOf(profile) < 0) return;
+        if (fromAuto) autoPending = profile;
         aux.run("busctl --system set-property " + powerTarget + " ActiveProfile s " + profile, function (data) {
-            if (data["exit code"] === 0) {
+            var ok = data["exit code"] === 0;
+            if (ok) {
                 powerChanges++;
                 powerProfile = profile;
-            } else notify(i18n("Could not switch the power profile"), (data["stderr"] || "").trim());
+            }
+            if (fromAuto) {
+                autoPending = "";
+                if (ok) autoApplied = profile;
+                // die Automatik versucht es still später noch einmal
+                else autoRetryAt = Date.now() + 30000;
+            } else if (!ok) notify(i18n("Could not switch the power profile"), (data["stderr"] || "").trim());
             syncProfileMenu();
             refreshTooltip();
         });
     }
 
+    // Ein Schritt der Automatik pro Messung; schaltet nur, wenn sich ihre Wahl vom aktiven Profil unterscheidet
+    function runAuto(now, dt, total, peak) {
+        if (powerProfile === "") return;
+        if (!autoState) autoState = Parse.autoInit(powerProfile);
+        var r = Parse.autoStep(autoState, { time: now, dt: dt, total: total, peak: peak }, powerProfiles);
+        autoState = r.state;
+        autoReason = r.reason;
+        if (r.profile !== powerProfile && autoPending === "" && now >= autoRetryAt) setPowerProfile(r.profile, true);
+    }
+
+    // Kurzer Grund für die Wahl der Automatik
+    function autoReasonText(reason) {
+        if (!reason) return "";
+        if (reason.code === "load") return i18n("CPU %1 %", String(reason.value));
+        if (reason.code === "core") return i18n("one core at %1 %", String(reason.value));
+        if (reason.code === "hold") return i18n("hold %1 s", String(reason.value));
+        return i18n("no load");
+    }
+
+    // "Automatik → Leistung (CPU 63 %)" bzw. nur der Name des Profils
+    function profileStatus(withReason) {
+        if (!autoOn) return profileName(powerProfile);
+        var text = i18n("Automatic → %1", profileName(powerProfile));
+        var why = autoReasonText(autoReason);
+        return withReason && why !== "" ? text + " (" + why + ")" : text;
+    }
+
     function profileIconFor(profile) {
+        if (profile === "auto") return "automated-tasks-symbolic";
         return Qt.resolvedUrl("../icons/" + profile + "-symbolic.svg");
     }
 
@@ -353,35 +435,38 @@ Item {
         return PlasmaCore.Theme.textColor;
     }
 
-    // Klick aufs Symbol: reihum zum nächsten Profil
+    // Klick aufs Symbol: reihum Automatik → Energiesparen → Ausgewogen → Leistung
     function nextPowerProfile() {
-        var i = powerProfiles.indexOf(powerProfile);
-        setPowerProfile(powerProfiles[(i + 1) % powerProfiles.length]);
+        chooseProfile(Parse.nextProfileChoice(autoOn ? "auto" : powerProfile, powerProfiles));
     }
 
     function profileName(profile) {
         if (profile === "power-saver") return i18n("Power saver");
         if (profile === "balanced") return i18n("Balanced");
         if (profile === "performance") return i18n("Performance");
+        if (profile === "auto") return i18n("Automatic");
         return profile;
     }
 
     // Plasma ruft beim Klick auf einen Menüeintrag action_<name>() auf
-    function action_profile_saver() { setPowerProfile("power-saver"); }
-    function action_profile_balanced() { setPowerProfile("balanced"); }
-    function action_profile_performance() { setPowerProfile("performance"); }
+    function action_profile_saver() { chooseProfile("power-saver"); }
+    function action_profile_balanced() { chooseProfile("balanced"); }
+    function action_profile_performance() { chooseProfile("performance"); }
+    function action_profile_auto() { chooseProfile("auto"); }
 
     readonly property var profileActions: ({
-        "power-saver": "profile_saver", "balanced": "profile_balanced", "performance": "profile_performance"
+        "power-saver": "profile_saver", "balanced": "profile_balanced", "performance": "profile_performance",
+        "auto": "profile_auto"
     })
 
     // Überschrift, Profile, Trennlinie: die Gruppe hebt sich von den Plasma-Einträgen darunter ab
     function createProfileMenu() {
         plasmoid.setAction("profile_title", i18n("Power profile"), "");
         plasmoid.action("profile_title").enabled = false;
-        for (var i = 0; i < powerProfiles.length; i++) {
-            var name = profileActions[powerProfiles[i]];
-            plasmoid.setAction(name, profileName(powerProfiles[i]), "");
+        var choices = powerProfiles.concat(["auto"]);
+        for (var i = 0; i < choices.length; i++) {
+            var name = profileActions[choices[i]];
+            plasmoid.setAction(name, profileName(choices[i]), "");
             plasmoid.setActionGroup(name, "powerProfile");
             plasmoid.action(name).checkable = true;
         }
@@ -390,8 +475,11 @@ Item {
 
     // Markiert das aktive Profil im Rechtsklick-Menü, auch nach einem fehlgeschlagenen Wechsel
     function syncProfileMenu() {
-        for (var i = 0; i < powerProfiles.length; i++) {
-            plasmoid.action(profileActions[powerProfiles[i]]).checked = powerProfiles[i] === powerProfile;
+        // vor createProfileMenu() gibt es die Einträge noch nicht
+        var choices = powerProfiles.concat(["auto"]);
+        for (var i = 0; i < choices.length; i++) {
+            var action = plasmoid.action(profileActions[choices[i]]);
+            if (action) action.checked = choices[i] === "auto" ? autoOn : !autoOn && choices[i] === powerProfile;
         }
     }
 
@@ -399,9 +487,9 @@ Item {
         return "'" + text.replace(/'/g, "'\\''") + "'";
     }
 
-    function notify(summary, body) {
+    function notify(summary, body, icon) {
         aux.run("busctl --user -- call org.freedesktop.Notifications /org/freedesktop/Notifications"
-            + " org.freedesktop.Notifications Notify 'susssasa{sv}i' LightMon 0 dialog-error "
+            + " org.freedesktop.Notifications Notify 'susssasa{sv}i' LightMon 0 " + (icon || "dialog-error") + " "
             + shellQuote(summary) + " " + shellQuote(body) + " 0 0 -1", null);
     }
 
@@ -431,7 +519,7 @@ Item {
         if (!isNaN(temp)) rows.push([i18n("Temperature"), temp.toFixed(0) + " °C"]);
         rows.push([i18n("Network"), "↓ " + Parse.formatRate(rxRate) + "  ↑ " + Parse.formatRate(txRate)]);
         if (!isNaN(watts)) rows.push([i18n("Power draw"), watts.toFixed(1) + " W"]);
-        if (powerProfile) rows.push([i18n("Power profile"), profileName(powerProfile)]);
+        if (powerProfile) rows.push([i18n("Power profile"), profileStatus(true)]);
         else if (governor) rows.push([i18n("CPU governor"), governor]);
         var html = "<table>";
         for (var i = 0; i < rows.length; i++) {
@@ -523,8 +611,9 @@ Item {
         Component {
             id: tempPart
             PanelText {
-                wanted: !isNaN(root.temp)
-                text: Math.round(root.temp) + "°"
+                // nur ausblenden, wenn es gar keinen Sensor gibt; bis zur ersten Messung ein Platzhalter
+                wanted: !root.probed || root.tempFile !== ""
+                text: isNaN(root.temp) ? "–°" : Math.round(root.temp) + "°"
                 widest: "100°"
                 color: root.tempColor(root.temp)
             }
@@ -549,15 +638,23 @@ Item {
             id: powerPart
             Item {
                 id: power
-                readonly property bool hasIcon: root.profileIcon !== ""
-                readonly property bool wanted: hasIcon || powerLabel.text !== ""
-                implicitWidth: hasIcon ? powerIcon.width : powerLabel.implicitWidth
+                // Ohne power-profiles-daemon steht der Governor als Text da, sonst das Symbol. Bis das Profil
+                // bekannt ist, hält ein leeres Symbol den Platz frei, damit das Panel nicht die Breite ändert
+                readonly property bool textMode: root.powerProbed && root.powerService === ""
+                readonly property bool hasIcon: !textMode
+                readonly property bool wanted: true
+                implicitWidth: textMode ? Math.ceil(governorMetrics.width) : powerIcon.width
                 implicitHeight: powerLabel.implicitHeight
 
+                TextMetrics {
+                    id: governorMetrics
+                    font: powerLabel.font
+                    text: "conservative"
+                }
                 PlasmaComponents3.Label {
                     id: powerLabel
-                    visible: !power.hasIcon
-                    text: root.powerProfile || root.governor
+                    visible: power.textMode
+                    text: root.governor || "–"
                     font: PlasmaCore.Theme.smallestFont
                 }
                 Kirigami.Icon {
@@ -569,11 +666,25 @@ Item {
                     width: Math.round(powerLabel.implicitHeight)
                     height: width
 
+                    // kleines "A" unten rechts: die Automatik hat dieses Profil gewählt
+                    PlasmaComponents3.Label {
+                        visible: root.autoOn
+                        text: "A"
+                        anchors.right: parent.right
+                        anchors.bottom: parent.bottom
+                        anchors.rightMargin: -Math.round(width / 2)
+                        anchors.bottomMargin: -Math.round(height / 4)
+                        font.pixelSize: Math.max(7, Math.round(parent.height * 0.5))
+                        font.weight: Font.Bold
+                        color: PlasmaCore.Theme.highlightColor
+                    }
+
                     // Klickfläche größer als das Symbol: bis zum Nachbarn und über die ganze Panelhöhe bzw. -breite
                     MouseArea {
                         anchors.centerIn: parent
                         width: root.vertical ? compact.width : parent.width + PlasmaCore.Units.smallSpacing * 2
                         height: root.vertical ? parent.height + PlasmaCore.Units.smallSpacing : compact.height
+                        enabled: root.profileIcon !== ""
                         cursorShape: Qt.PointingHandCursor
                         onClicked: root.nextPowerProfile()
                     }
@@ -587,7 +698,7 @@ Item {
             flow: root.vertical ? GridLayout.TopToBottom : GridLayout.LeftToRight
             rows: root.vertical ? -1 : 1
             columns: root.vertical ? 1 : -1
-            columnSpacing: PlasmaCore.Units.smallSpacing * 2
+            columnSpacing: PlasmaCore.Units.smallSpacing
             rowSpacing: PlasmaCore.Units.smallSpacing
 
             Repeater {

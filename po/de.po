@@ -176,3 +176,27 @@ msgstr "Nach unten"
 
 msgid "Top 10 processes"
 msgstr "Top-10-Prozesse"
+
+msgid "Automatic"
+msgstr "Automatik"
+
+msgid "Automatic → %1"
+msgstr "Automatik → %1"
+
+msgid "CPU %1 %"
+msgstr "CPU %1 %"
+
+msgid "one core at %1 %"
+msgstr "ein Kern bei %1 %"
+
+msgid "hold %1 s"
+msgstr "Nachlauf noch %1 s"
+
+msgid "no load"
+msgstr "keine Last"
+
+msgid "Automatic power profile turned off"
+msgstr "Automatik für das Energieprofil ausgeschaltet"
+
+msgid "The power profile was changed elsewhere to “%1”."
+msgstr "Das Energieprofil wurde an anderer Stelle auf „%1“ gestellt."

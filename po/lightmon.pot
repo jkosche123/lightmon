@@ -175,3 +175,27 @@ msgstr ""
 
 msgid "Top 10 processes"
 msgstr ""
+
+msgid "Automatic"
+msgstr ""
+
+msgid "Automatic → %1"
+msgstr ""
+
+msgid "CPU %1 %"
+msgstr ""
+
+msgid "one core at %1 %"
+msgstr ""
+
+msgid "hold %1 s"
+msgstr ""
+
+msgid "no load"
+msgstr ""
+
+msgid "Automatic power profile turned off"
+msgstr ""
+
+msgid "The power profile was changed elsewhere to “%1”."
+msgstr ""

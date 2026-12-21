@@ -3,7 +3,7 @@
 set -euo pipefail
 
 cd "$(dirname "$0")"
-VERSION="1.4"
+VERSION="1.5"
 PLUGIN_ID="local.lightmon"
 CINNAMON_UUID="lightmon@local"
 DIST="dist"

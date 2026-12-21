@@ -245,3 +245,85 @@ test("Vorlagen im Cinnamon-Schema stimmen mit parse.js überein", () => {
     const schema = JSON.parse(fs.readFileSync(path.join(__dirname, "../cinnamon/lightmon@local/settings-schema.json"), "utf8"));
     assert.deepEqual(schema.layoutEditor.presets, JSON.parse(JSON.stringify(P.presets)));
 });
+
+test("parse liest die einzelnen Kerne, corePeak findet den stärksten", () => {
+    const a = P.parse("cpu  100 0 0 300 0 0 0 0\ncpu0 50 0 0 150 0 0 0 0\ncpu1 50 0 0 150 0 0 0 0");
+    const b = P.parse("cpu  300 0 0 500 0 0 0 0\ncpu0 245 0 0 155 0 0 0 0\ncpu1 55 0 0 345 0 0 0 0");
+    assert.equal(a.cpuTotal, 400);
+    assert.equal(a.cores.length, 2);
+    assert.equal(P.cpuPercent(a, b), 50);
+    assert.equal(P.corePeak(a, b), 97.5);
+    assert.equal(P.corePeak(null, b), 0);
+});
+
+test("autoLevel stuft nach Gesamtlast und stärkstem Kern ein", () => {
+    assert.equal(P.autoLevel(3, 30), 0);
+    assert.equal(P.autoLevel(12, 30), 1);
+    assert.equal(P.autoLevel(3, 70), 1);
+    assert.equal(P.autoLevel(45, 50), 2);
+    assert.equal(P.autoLevel(5, 95), 2);
+});
+
+const ALL = ["power-saver", "balanced", "performance"];
+
+// Spielt einen Lastverlauf in 2-s-Schritten durch: loads = [[total, peak], …]; liefert Profil und Grund je Schritt
+function simulate(start, loads, available) {
+    let state = P.autoInit(start);
+    return loads.map((l, i) => {
+        const r = P.autoStep(state, { time: (i + 1) * 2000, dt: 2000, total: l[0], peak: l[1] }, available || ALL);
+        state = r.state;
+        return [r.profile, r.reason.code, r.reason.value];
+    });
+}
+
+const rep = (n, l) => Array.from({ length: n }, () => l);
+
+test("Automatik: im Leerlauf sofort Energiesparen", () => {
+    const out = simulate("performance", [[2, 20]]);
+    assert.deepEqual(out[0], ["power-saver", "idle", 2]);
+});
+
+test("Automatik: kurze Spitzen schalten nicht hoch", () => {
+    const out = simulate("power-saver", [[2, 20], [50, 100], [2, 20], [2, 20]]);
+    assert.deepEqual(out.map(o => o[0]), rep(4, "power-saver"));
+});
+
+test("Automatik: hoch nach 6 s hoher Last, runter mit Nachlauf", () => {
+    const out = simulate("power-saver", rep(3, [60, 100]).concat(rep(40, [2, 20])));
+    // zweite Messung = 4 s Last: Ausgewogen; dritte = 6 s: Leistung
+    assert.deepEqual(out.slice(0, 3).map(o => o[0]), ["power-saver", "balanced", "performance"]);
+    assert.deepEqual(out[2], ["performance", "load", 60]);
+    // Nachlauf: 30 s nach der letzten hohen Messung (t = 6 s) zurück auf Ausgewogen
+    assert.deepEqual(out[3], ["performance", "hold", 28]);
+    assert.deepEqual(out[16], ["performance", "hold", 2]);
+    assert.equal(out[17][0], "balanced");
+    assert.equal(out[17][1], "hold");
+    // 60 s nach der letzten Last (t = 6 s) Energiesparen
+    assert.equal(out[31][0], "balanced");
+    assert.deepEqual(out[32], ["power-saver", "idle", 2]);
+});
+
+test("Automatik: ein voll ausgelasteter Kern reicht für Leistung", () => {
+    const out = simulate("balanced", rep(3, [5, 99]));
+    assert.deepEqual(out[2], ["performance", "core", 99]);
+});
+
+test("Automatik: mittlere Last hält Ausgewogen, neue hohe Last verlängert den Nachlauf", () => {
+    const out = simulate("performance", rep(3, [60, 100]).concat(rep(20, [15, 40]), rep(3, [60, 100]), rep(5, [15, 40])));
+    assert.equal(out[18][0], "balanced");
+    assert.equal(out[18][1], "load");
+    assert.deepEqual(out.slice(23, 26).map(o => o[0]), ["balanced", "balanced", "performance"]);
+    assert.deepEqual(out[26], ["performance", "hold", 28]);
+});
+
+test("Automatik: ohne Profil Leistung bleibt es bei Ausgewogen", () => {
+    const out = simulate("power-saver", rep(4, [80, 100]), ["power-saver", "balanced"]);
+    assert.deepEqual(out[3], ["balanced", "load", 80]);
+});
+
+test("nextProfileChoice: Automatik steht vorn in der Reihe", () => {
+    assert.equal(P.nextProfileChoice("auto", ALL), "power-saver");
+    assert.equal(P.nextProfileChoice("balanced", ALL), "performance");
+    assert.equal(P.nextProfileChoice("performance", ALL), "auto");
+    assert.equal(P.nextProfileChoice("", ALL), "auto");
+});

@@ -8,7 +8,7 @@ function parse(text) {
         memTotal: 0, memAvail: 0, swapTotal: 0, swapFree: 0,
         load: null, temp: NaN,
         netRx: 0, netTx: 0,
-        procs: null,
+        procs: null, cores: [],
         powerProfile: "", governor: "",
         watts: NaN
     };
@@ -32,15 +32,21 @@ function parse(text) {
             };
             continue;
         }
-        if (line.indexOf("cpu ") === 0) {
+        // "cpu " ist die Summe, "cpu0", "cpu1" … die einzelnen Kerne (Threads)
+        if (/^cpu\d* /.test(line)) {
             var f = line.trim().split(/\s+/);
             // user nice system idle iowait irq softirq steal (guest steckt in user)
             var total = 0;
             for (var k = 1; k <= 8 && k < f.length; k++) {
                 total += Number(f[k]);
             }
-            r.cpuTotal = total;
-            r.cpuIdle = Number(f[4]) + Number(f[5]);
+            var idle = Number(f[4]) + Number(f[5]);
+            if (f[0] === "cpu") {
+                r.cpuTotal = total;
+                r.cpuIdle = idle;
+            } else {
+                r.cores.push({ cpuTotal: total, cpuIdle: idle });
+            }
             continue;
         }
         var m = /^(MemTotal|MemAvailable|SwapTotal|SwapFree):\s+(\d+)/.exec(line);
@@ -124,6 +130,97 @@ function cpuPercent(prev, cur) {
     var dIdle = cur.cpuIdle - prev.cpuIdle;
     if (dTotal <= 0) return 0;
     return Math.max(0, Math.min(100, 100 * (dTotal - dIdle) / dTotal));
+}
+
+// Last des am stärksten ausgelasteten Kerns in Prozent; erkennt Arbeit, die nur einen Thread nutzt
+function corePeak(prev, cur) {
+    if (!prev || prev.cores.length !== cur.cores.length) return 0;
+    var peak = 0;
+    for (var i = 0; i < cur.cores.length; i++) peak = Math.max(peak, cpuPercent(prev.cores[i], cur.cores[i]));
+    return peak;
+}
+
+// ---------- Automatik für das Energieprofil ----------
+// Schwellen in Prozent (total = alle Kerne, peak = stärkster Kern) und Zeiten in Millisekunden
+var autoConfig = {
+    midTotal: 10, midPeak: 60,     // ab hier Ausgewogen
+    highTotal: 40, highPeak: 90,   // ab hier Leistung
+    upMid: 4000,                   // so lange Last, bevor von Energiesparen auf Ausgewogen geschaltet wird
+    upHigh: 6000,                  // so lange hohe Last, bevor auf Leistung geschaltet wird
+    holdHigh: 30000,               // Leistung bleibt so lange nach der letzten hohen Messung
+    holdMid: 60000                 // nach so langer Zeit ohne Last geht es auf Energiesparen
+};
+
+var autoRanks = ["power-saver", "balanced", "performance"];
+
+// 0 = keine Last, 1 = mittlere, 2 = hohe Last
+function autoLevel(total, peak, cfg) {
+    var c = cfg || autoConfig;
+    if (total >= c.highTotal || peak >= c.highPeak) return 2;
+    if (total >= c.midTotal || peak >= c.midPeak) return 1;
+    return 0;
+}
+
+// Frischer Zustand beim Einschalten der Automatik: sie entscheidet ab der nächsten Messung allein nach der Last
+function autoInit(profile) {
+    return { profile: profile, midSince: null, highSince: null, lastMid: null, lastHigh: null };
+}
+
+// Ein Schritt der Automatik. sample = { time, dt (Länge der Messung in ms), total, peak }.
+// Liefert { state, profile, reason }; reason = { code: "high"|"core"|"load"|"hold"|"idle", value }
+// profile ist das Profil, das jetzt gelten soll (nur aus available)
+function autoStep(state, sample, available, cfg) {
+    var c = cfg || autoConfig;
+    var now = sample.time;
+    // Beginn der Messung: eine Messung über 2 s mit Last zählt schon als 2 s Last
+    var start = now - Math.max(0, sample.dt || 0);
+    var level = autoLevel(sample.total, sample.peak, c);
+    var s = {
+        profile: state.profile,
+        midSince: level >= 1 ? (state.midSince !== null ? state.midSince : start) : null,
+        highSince: level >= 2 ? (state.highSince !== null ? state.highSince : start) : null,
+        lastMid: level >= 1 ? now : state.lastMid,
+        lastHigh: level >= 2 ? now : state.lastHigh
+    };
+    var cur = Math.max(0, autoRanks.indexOf(s.profile));
+    var up = s.highSince !== null && now - s.highSince >= c.upHigh ? 2
+        : s.midSince !== null && now - s.midSince >= c.upMid ? 1 : 0;
+    var hold = cur >= 2 && s.lastHigh !== null && now - s.lastHigh < c.holdHigh ? 2
+        : cur >= 1 && s.lastMid !== null && now - s.lastMid < c.holdMid ? 1 : 0;
+    // hoch sofort, sobald die Last lange genug anliegt; runter erst nach dem Nachlauf
+    var target = Math.max(up, hold);
+    var profile = autoPick(target, available);
+    s.profile = profile;
+
+    var reason;
+    var rank = Math.max(0, autoRanks.indexOf(profile));
+    if (rank > up && rank > 0) {
+        var left = rank >= 2 ? c.holdHigh - (now - s.lastHigh) : c.holdMid - (now - s.lastMid);
+        reason = { code: "hold", value: Math.max(1, Math.ceil(left / 1000)) };
+    } else if (level === 0) {
+        reason = { code: "idle", value: Math.round(sample.total) };
+    } else if (sample.total >= (level >= 2 ? c.highTotal : c.midTotal)) {
+        reason = { code: "load", value: Math.round(sample.total) };
+    } else {
+        reason = { code: "core", value: Math.round(sample.peak) };
+    }
+    return { state: s, profile: profile, reason: reason };
+}
+
+// Höchstes verfügbares Profil bis zur gewünschten Stufe, sonst das sparsamste verfügbare
+function autoPick(rank, available) {
+    for (var r = rank; r >= 0; r--) {
+        if (available.indexOf(autoRanks[r]) >= 0) return autoRanks[r];
+    }
+    return available.length > 0 ? available[0] : autoRanks[rank];
+}
+
+// Klick aufs Symbol: Automatik → Energiesparen → Ausgewogen → Leistung → Automatik.
+// current = "auto" oder das von Hand gewählte Profil
+function nextProfileChoice(current, available) {
+    var order = ["auto"].concat(available);
+    var i = order.indexOf(current);
+    return order[(i + 1) % order.length];
 }
 
 // Top-n-Prozesse. cpu = Anteil an der Gesamt-CPU (alle Kerne) seit der letzten Messung,
