@@ -41,6 +41,10 @@
         <entry name="procsCollapsed" type="Bool">
             <default>false</default>
         </entry>
+        <!-- Prozessliste im Popup: top (über den Kennzahlen) oder bottom (darunter) -->
+        <entry name="procsPosition" type="String">
+            <default>top</default>
+        </entry>
         <!-- Sortierung der Prozessliste: pid, name, cpu, mem; sortReverse kehrt sie um -->
         <entry name="sortBy" type="String">
             <default>cpu</default>

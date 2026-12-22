@@ -93,6 +93,7 @@ PlasmoidItem {
     readonly property var popupKeys: Parse.itemKeys(items, "popup")
     readonly property bool showProcs: popupKeys.indexOf("procs") >= 0
     // eingeklappt: Überschrift bleibt, die Prozesse werden dann gar nicht gelesen
+    readonly property bool procsAtBottom: Plasmoid.configuration.procsPosition === "bottom"
     readonly property bool procsOpen: showProcs && !Plasmoid.configuration.procsCollapsed
     readonly property bool showWatts: batteryFiles !== "" && (panelKeys.indexOf("watts") >= 0 || popupKeys.indexOf("watts") >= 0)
 

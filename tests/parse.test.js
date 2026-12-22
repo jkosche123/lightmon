@@ -369,3 +369,16 @@ test("nextProfileChoice: Automatik steht vorn in der Reihe", () => {
     assert.equal(P.nextProfileChoice("performance", ALL), "auto");
     assert.equal(P.nextProfileChoice("", ALL), "auto");
 });
+
+test("Einstellung Prozessliste oben/unten ist in allen Fassungen gleich", () => {
+    const root = path.join(__dirname, "..");
+    for (const v of ["plasma5", "plasma6"]) {
+        const xml = fs.readFileSync(path.join(root, v, "contents/config/main.xml"), "utf8");
+        assert.match(xml, /<entry name="procsPosition" type="String">\s*<default>top<\/default>/, v);
+        const qml = fs.readFileSync(path.join(root, v, "contents/ui/configGeneral.qml"), "utf8");
+        assert.match(qml, /property string cfg_procsPosition/, v);
+    }
+    const schema = JSON.parse(fs.readFileSync(path.join(root, "cinnamon/lightmon@local/settings-schema.json"), "utf8"));
+    assert.equal(schema.procsPosition.default, "top");
+    assert.deepEqual(Object.values(schema.procsPosition.options).sort(), ["bottom", "top"]);
+});

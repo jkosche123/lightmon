@@ -75,6 +75,15 @@
             }
         ]
     },
+    "procsPosition": {
+        "type": "combobox",
+        "default": "top",
+        "description": "Process list",
+        "options": {
+            "At the top": "top",
+            "At the bottom": "bottom"
+        }
+    },
     "showBars": {
         "type": "switch",
         "default": true,

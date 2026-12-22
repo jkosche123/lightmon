@@ -273,3 +273,15 @@ msgstr "Liste kopieren"
 
 msgid "Copied"
 msgstr "Kopiert"
+
+msgid "Process list:"
+msgstr "Prozessliste:"
+
+msgid "Process list"
+msgstr "Prozessliste"
+
+msgid "At the top"
+msgstr "Oben"
+
+msgid "At the bottom"
+msgstr "Unten"

@@ -314,6 +314,9 @@ class LightMonApplet extends Applet.Applet {
         this.settings.bind("sortReverse", "sortReverse", () => this._refreshTop());
         this.settings.bind("fansCollapsed", "fansCollapsed", () => this._updateFanSection());
         this.settings.bind("procsCollapsed", "procsCollapsed", () => this._onProcsCollapsed());
+        // Prozessliste im Popup über ("top") oder unter ("bottom") den Kennzahlen
+        this.procsPosition = "top";
+        this.settings.bind("procsPosition", "procsPosition", () => this._placeProcs());
         this.topProcs = [];
         this.cmdlines = {};
         this.selected = null;
@@ -1189,8 +1192,8 @@ class LightMonApplet extends Applet.Applet {
 
         this.messageLabel = ellipsize(new St.Label({ visible: false }));
         box.add_child(this.messageLabel);
-        // Prozessliste samt Meldungen zuoberst, darunter Kennzahlen, Energieprofil und Lüfter
-        [this.procTitle, this.procBox, this.messageLabel].forEach((actor, i) => box.set_child_at_index(actor, i));
+        this.popupBox = box;
+        this._placeProcs();
 
         const footer = new St.BoxLayout({ x_expand: true });
         this.hintLabel = ellipsize(new St.Label({
@@ -1208,6 +1211,19 @@ class LightMonApplet extends Applet.Applet {
         const button = new St.Button({ label: text, style_class: "lightmon-button", can_focus: true });
         button.connect("clicked", onClick);
         return button;
+    }
+
+    // Prozessliste samt Meldungen über oder unter Kennzahlen, Energieprofil und Lüfter; die Fußzeile bleibt unten
+    _placeProcs() {
+        if (!this.popupBox) return;
+        const parts = [this.procTitle, this.procBox, this.messageLabel];
+        const bottom = this.procsPosition === "bottom";
+        // unten: direkt vor der Fußzeile (letztes Kind). Das Kind wird erst herausgenommen,
+        // danach steht die Fußzeile an Stelle n - 2, eingefügt wird davor
+        parts.forEach((actor, i) => this.popupBox.set_child_at_index(actor,
+            bottom ? this.popupBox.get_n_children() - 2 : i));
+        this.procTitle.style = bottom ? "margin-top: 6px;" : "";
+        this.tileRows[0].style = bottom ? "" : "margin-top: 6px;";
     }
 
     // Überschrift eines Abschnitts im Popup; Klick klappt ihn ein und aus

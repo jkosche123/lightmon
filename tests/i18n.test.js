@@ -36,6 +36,8 @@ function usedMessages() {
     for (const s of Object.values(json(applet + "settings-schema.json"))) {
         if (s.description) ids.add(s.description);
         if (s.units) ids.add(s.units);
+        // Auswahllisten: Cinnamon übersetzt die angezeigten Namen der Optionen
+        for (const label of Object.keys(s.options || {})) ids.add(label);
     }
     ids.add(json(applet + "metadata.json").description);
     return [...ids].sort();

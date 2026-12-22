@@ -272,3 +272,15 @@ msgstr ""
 
 msgid "Copied"
 msgstr ""
+
+msgid "Process list:"
+msgstr ""
+
+msgid "Process list"
+msgstr ""
+
+msgid "At the top"
+msgstr ""
+
+msgid "At the bottom"
+msgstr ""

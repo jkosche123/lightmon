@@ -13,6 +13,7 @@ Kirigami.FormLayout {
     property bool cfg_showTemp
     property bool cfg_showNet
     property bool cfg_showPower
+    property string cfg_procsPosition
 
     QQC2.SpinBox {
         id: intervalSpin
@@ -33,6 +34,17 @@ Kirigami.FormLayout {
             barsCheck.checked = preset.bars;
             compactCheck.checked = preset.compact;
         }
+    }
+    QQC2.RadioButton {
+        Kirigami.FormData.label: i18n("Process list:")
+        text: i18n("At the top")
+        checked: page.cfg_procsPosition !== "bottom"
+        onToggled: if (checked) page.cfg_procsPosition = "top"
+    }
+    QQC2.RadioButton {
+        text: i18n("At the bottom")
+        checked: page.cfg_procsPosition === "bottom"
+        onToggled: if (checked) page.cfg_procsPosition = "bottom"
     }
     QQC2.CheckBox {
         id: barsCheck

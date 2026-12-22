@@ -273,3 +273,15 @@ msgstr "Copia elenco"
 
 msgid "Copied"
 msgstr "Copiato"
+
+msgid "Process list:"
+msgstr "Elenco processi:"
+
+msgid "Process list"
+msgstr "Elenco processi"
+
+msgid "At the top"
+msgstr "In alto"
+
+msgid "At the bottom"
+msgstr "In basso"
