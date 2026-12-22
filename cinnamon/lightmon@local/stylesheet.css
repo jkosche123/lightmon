@@ -153,3 +153,9 @@
     font-size: 0.9em;
     color: rgba(160, 160, 160, 1);
 }
+.lightmon-section {
+    padding: 2px 0;
+}
+.lightmon-section:hover .lightmon-dim {
+    color: inherit;
+}

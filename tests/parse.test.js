@@ -90,6 +90,47 @@ test("topProcesses sortiert nach RAM", () => {
     assert.ok(top.every(p => Number.isNaN(p.cpu)), "ohne Vormessung ist CPU unbekannt");
 });
 
+test("topProcesses sortiert nach PID und Name, umkehrbar", () => {
+    const a = P.parse(SNAPSHOT_1);
+    const b = P.parse(SNAPSHOT_2);
+    const pids = (key, reverse) => Array.from(P.topProcesses(a, b, key, 10, 4096, reverse), p => p.pid);
+    assert.deepEqual(pids("pid"), [1, 42, 77]);
+    assert.deepEqual(pids("pid", true), [77, 42, 1]);
+    // Name ohne Rücksicht auf Groß-/Kleinschreibung
+    const names = Array.from(P.topProcesses(a, b, "name", 10, 4096), p => p.name.toLowerCase());
+    assert.deepEqual(names, [...names].sort());
+    assert.deepEqual(pids("cpu", true), [...pids("cpu")].reverse());
+    assert.deepEqual(pids("mem", true), [...pids("mem")].reverse());
+});
+
+test("topProcesses wählt bei PID und Name die Prozesse mit der meisten CPU", () => {
+    const a = P.parse(SNAPSHOT_1);
+    const b = P.parse(SNAPSHOT_2);
+    const byCpu = Array.from(P.topProcesses(a, b, "cpu", 2, 4096), p => p.pid).sort((x, y) => x - y);
+    assert.deepEqual(Array.from(P.topProcesses(a, b, "pid", 2, 4096), p => p.pid), byCpu);
+});
+
+test("nextSort und sortArrow: zweiter Klick kehrt um, neue Spalte beginnt in ihrer Grundrichtung", () => {
+    const plain = v => JSON.parse(JSON.stringify(v));
+    assert.deepEqual(plain(P.nextSort("cpu", false, "cpu")), { sortBy: "cpu", reverse: true });
+    assert.deepEqual(plain(P.nextSort("cpu", true, "cpu")), { sortBy: "cpu", reverse: false });
+    assert.deepEqual(plain(P.nextSort("cpu", true, "pid")), { sortBy: "pid", reverse: false });
+    assert.deepEqual(plain(P.nextSort("mem", false, "unsinn")), { sortBy: "mem", reverse: false });
+    assert.equal(P.sortArrow("cpu", false), "▾");
+    assert.equal(P.sortArrow("cpu", true), "▴");
+    assert.equal(P.sortArrow("pid", false), "▴");
+    assert.equal(P.sortArrow("name", true), "▾");
+});
+
+test("processTable: Liste als Text mit Tabs", () => {
+    const text = P.processTable([
+        { pid: 42, name: "Web Content", cpu: 30, mem: 2000 * 4096 },
+        { pid: 77, name: "neu", cpu: NaN, mem: 512 }
+    ]);
+    assert.equal(text, "PID\tName\tCPU\tRAM\n42\tWeb Content\t30.0 %\t7.8 MiB\n77\tneu\t\t512 B\n");
+    assert.equal(P.processTable([]), "PID\tName\tCPU\tRAM\n");
+});
+
 test("topProcesses ignoriert wiederverwendete PIDs", () => {
     const a = P.parse(SNAPSHOT_1);
     const b = P.parse(SNAPSHOT_2.replace("(Web Content)", "(other)"));
@@ -198,7 +239,7 @@ test("sparkline skaliert auf 0 bis 1 und wächst mit großen Werten", () => {
 
 // Kurzform einer Anordnung: "power:11" = im Panel und im Popup
 const brief = items => Array.from(items, i => i.key + ":" + Number(i.panel) + Number(i.popup)).join(" ");
-const STANDARD = "power:11 cpu:11 mem:11 temp:11 net:01 watts:10 procs:01";
+const STANDARD = "power:11 cpu:11 mem:11 temp:11 net:01 watts:10 fans:01 procs:01";
 
 test("layoutItems: ohne gespeicherte Anordnung steht das Energieprofil vor CPU", () => {
     assert.equal(brief(P.layoutItems("")), STANDARD);
@@ -208,13 +249,13 @@ test("layoutItems: ohne gespeicherte Anordnung steht das Energieprofil vor CPU",
 
 test("layoutItems: übernimmt die Schalter aus älteren Versionen", () => {
     assert.equal(brief(P.layoutItems("", { temp: false, net: true, watts: false })),
-        "power:11 cpu:11 mem:11 temp:01 net:11 watts:00 procs:01");
+        "power:11 cpu:11 mem:11 temp:01 net:11 watts:00 fans:01 procs:01");
 });
 
 test("layoutItems: ergänzt fehlende und verwirft unbekannte Einträge, Prozesse bleiben unten", () => {
     const stored = [{ key: "procs", panel: true, popup: false }, { key: "mem", panel: true, popup: false },
         { key: "xyz", panel: true, popup: true }, { key: "mem", panel: false, popup: true }, null];
-    const expected = "mem:10 power:11 cpu:11 temp:11 net:01 watts:10 procs:00";
+    const expected = "mem:10 power:11 cpu:11 temp:11 net:01 watts:10 fans:01 procs:00";
     assert.equal(brief(P.layoutItems(stored)), expected);
     assert.equal(brief(P.layoutItems(JSON.stringify(stored))), expected);
 });
@@ -222,14 +263,15 @@ test("layoutItems: ergänzt fehlende und verwirft unbekannte Einträge, Prozesse
 test("itemKeys liefert die sichtbaren Werte in Reihenfolge", () => {
     const items = P.moveItem(P.layoutItems(""), 0, 1);
     assert.deepEqual(Array.from(P.itemKeys(items, "panel")), ["cpu", "power", "mem", "temp", "watts"]);
-    assert.deepEqual(Array.from(P.itemKeys(items, "popup")), ["cpu", "power", "mem", "temp", "net", "procs"]);
+    assert.deepEqual(Array.from(P.itemKeys(items, "popup")), ["cpu", "power", "mem", "temp", "net", "fans", "procs"]);
 });
 
 test("moveItem und setItem ändern nur die Kopie und halten die Grenzen ein", () => {
     const items = P.layoutItems("");
     assert.equal(brief(P.moveItem(items, 0, -1)), STANDARD);
-    assert.equal(brief(P.moveItem(items, 5, 1)), STANDARD);
-    assert.equal(brief(P.moveItem(items, 6, -1)), STANDARD);
+    // die Prozessliste bleibt unten
+    assert.equal(brief(P.moveItem(items, 6, 1)), STANDARD);
+    assert.equal(brief(P.moveItem(items, 7, -1)), STANDARD);
     assert.equal(brief(P.setItem(items, 4, "panel", true)), STANDARD.replace("net:01", "net:11"));
     assert.equal(brief(items), STANDARD);
 });

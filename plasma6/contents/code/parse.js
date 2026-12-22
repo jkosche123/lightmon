@@ -223,9 +223,225 @@ function nextProfileChoice(current, available) {
     return order[(i + 1) % order.length];
 }
 
+// ---------- Lüfter über CoolerControl ----------
+// Drei Modi in CoolerControl („LightMon: Quiet/Normal/Cool“, angelegt mit tools/fans-setup.sh), dazu die Automatik.
+var fanModes = ["quiet", "normal", "cool"];
+var fanModeNames = { quiet: "LightMon: Quiet", normal: "LightMon: Normal", cool: "LightMon: Cool" };
+var coolerControlUrl = "https://127.0.0.1:11987";
+// Zugangs-Token (cc_…) mit Schreibrecht, nur für den Benutzer lesbar; legt tools/fans-setup.sh token ab
+var fanTokenFile = "${XDG_CONFIG_HOME:-$HOME/.config}/lightmon/coolercontrol-token";
+// Lüfterkanäle des Super-I/O (nct67xx): CPU-Lüfter und Gehäuselüfter. fan1 ist beim MSI B450 Tomahawk die Pumpe.
+var fanCpuChannel = 2;
+var fanCaseChannels = [3, 4];
+
+// Einmalig: Super-I/O mit Lüftern, Auslastungsdatei der ersten AMD-Grafikkarte, ob der Token abgelegt ist.
+// Ausgabe: "fanhwmon:<pfad>", "gpubusy:<datei>", "fantoken"
+var fanProbeCommand = "for h in /sys/class/hwmon/hwmon*; do case \"$(cat $h/name 2>/dev/null)\" in nct6*) echo fanhwmon:$h; break;; esac; done; "
+    + "for d in /sys/class/drm/card[0-9]*/device; do [ \"$(cat $d/vendor 2>/dev/null)\" = 0x1002 ] && [ -r $d/gpu_busy_percent ] "
+    + "&& { echo gpubusy:$d/gpu_busy_percent; break; }; done; "
+    + "[ -r \"" + fanTokenFile + "\" ] && echo fantoken; true";
+
+function parseFanProbe(text) {
+    var r = { hwmon: "", gpuBusy: "", token: false };
+    String(text).split("\n").forEach(function (line) {
+        line = line.trim();
+        if (!r.hwmon && /^fanhwmon:\/sys\/[\w\/.-]+$/.test(line)) r.hwmon = line.slice(9);
+        else if (!r.gpuBusy && /^gpubusy:\/sys\/[\w\/.:-]+$/.test(line)) r.gpuBusy = line.slice(8);
+        else if (line === "fantoken") r.token = true;
+    });
+    return r;
+}
+
+// Zusatz zum Messbefehl: Drehzahl und pwm der Lüfter, GPU-Auslastung, Namen der ROCm-Prozesse (der Kernel
+// listet sie für alle lesbar unter /sys/class/kfd/kfd/proc) und was die Automatik von GPU-Modus gewählt hat.
+// Ein einziges grep, die Schleife läuft in der Shell selbst, ohne weitere Prozesse. Ausgabe "<datei>:<wert>"
+var gpuAutoFile = "/run/gpu-modus/auto-modus";
+function fanReadCommand(probe) {
+    if (!probe || !probe.hwmon) return "";
+    var files = [];
+    [fanCpuChannel].concat(fanCaseChannels).forEach(function (i) {
+        files.push(probe.hwmon + "/fan" + i + "_input", probe.hwmon + "/pwm" + i);
+    });
+    if (probe.gpuBusy) files.push(probe.gpuBusy);
+    return "; K=; for p in /sys/class/kfd/kfd/proc/[0-9]*; do [ -e \"$p\" ] && K=\"$K /proc/${p##*/}/comm\"; done"
+        + "; grep -sH . " + files.join(" ") + " $K " + gpuAutoFile + "; true";
+}
+
+// Liest die Zeilen von fanReadCommand; parse() übergeht sie
+function parseFans(text) {
+    var raw = {};
+    var kfd = [];
+    String(text).split("\n").forEach(function (line) {
+        var m = /^\/sys\/[^:]*\/(fan\d+_input|pwm\d+|gpu_busy_percent):(\d+)$/.exec(line);
+        if (m) raw[m[1]] = Number(m[2]);
+        else if ((m = /^\/proc\/\d+\/comm:(.*)$/.exec(line))) kfd.push(m[1].trim());
+        else if (line.indexOf(gpuAutoFile + ":") === 0) raw.gpuauto = line.slice(gpuAutoFile.length + 1).trim();
+    });
+    var rpm = function (i) { return raw["fan" + i + "_input"] !== undefined ? raw["fan" + i + "_input"] : NaN; };
+    // pwm 0–255 → Tastgrad in %
+    var duty = function (i) { return raw["pwm" + i] !== undefined ? raw["pwm" + i] * 100 / 255 : NaN; };
+    return {
+        cpuRpm: rpm(fanCpuChannel), cpuDuty: duty(fanCpuChannel),
+        caseRpm: fanCaseChannels.map(rpm), caseDuty: fanCaseChannels.map(duty),
+        gpuBusy: raw.gpu_busy_percent !== undefined ? raw.gpu_busy_percent : NaN,
+        kfd: kfd, gpuAuto: raw.gpuauto || ""
+    };
+}
+
+// Mittel mehrerer Werte (Gehäuselüfter), NaN wenn keiner da ist
+function average(list) {
+    var ok = list.filter(function (v) { return !isNaN(v); });
+    if (!ok.length) return NaN;
+    return ok.reduce(function (a, b) { return a + b; }, 0) / ok.length;
+}
+
+// Befehl an die REST-API von CoolerControl. Der Token geht über stdin an curl (-H @-), damit er nicht in
+// der Prozessliste steht. Ausgabe: Antwort, dann in der letzten Zeile der HTTP-Status
+function coolerControlCommand(method, path) {
+    return "f=\"" + fanTokenFile + "\"; [ -r \"$f\" ] || { echo notoken; exit 0; }; "
+        + "printf 'Authorization: Bearer %s\\n' \"$(tr -d ' \\r\\n' < \"$f\")\" | "
+        + "curl -sk -m 5 -X " + method + " -H @- -w '\\n%{http_code}' " + coolerControlUrl + path;
+}
+
+// Antwort von coolerControlCommand: { status, body, error } – error ist ein Code für die Meldung im Widget
+function parseCoolerControl(stdout) {
+    var text = String(stdout || "").replace(/\s+$/, "");
+    if (text === "notoken") return { status: 0, body: "", error: "token" };
+    var i = text.lastIndexOf("\n");
+    var status = Number(i >= 0 ? text.slice(i + 1) : text);
+    var body = i >= 0 ? text.slice(0, i) : "";
+    var error = "";
+    if (!(status > 0)) error = "unreachable";
+    else if (status === 401) error = "rejected";
+    else if (status === 403) error = "readonly";
+    else if (status >= 300) error = "http";
+    return { status: status || 0, body: body, error: error };
+}
+
+// UID je Lüftermodus aus GET /modes; fehlt ein Modus, steht er nicht im Ergebnis
+function fanModeUids(body) {
+    var uids = {};
+    var list = [];
+    try {
+        list = JSON.parse(body).modes || [];
+    } catch (e) {
+        return uids;
+    }
+    fanModes.forEach(function (mode) {
+        for (var i = 0; i < list.length; i++) {
+            if (list[i].name === fanModeNames[mode]) {
+                uids[mode] = list[i].uid;
+                break;
+            }
+        }
+    });
+    return uids;
+}
+
+// Lüftermodus zum aktiven CoolerControl-Modus (GET /modes-active), "" wenn ein anderer oder keiner aktiv ist
+function activeFanMode(body, uids) {
+    var current = "";
+    try {
+        current = JSON.parse(body).current_mode_uid || "";
+    } catch (e) {
+        return "";
+    }
+    for (var mode in uids) {
+        if (uids[mode] === current) return mode;
+    }
+    return "";
+}
+
+// Automatik: Kühl, solange die GPU rechnet oder die CPU länger heiß ist; danach mit Nachlauf zurück auf Normal.
+// Leise wählt sie nie. Zeiten in Millisekunden
+var fanAutoConfig = {
+    gpuBusy: 50,       // ab hier rechnet die GPU, wenn zugleich ein ROCm-Prozess läuft
+    gpuFor: 4000,      // so lange, bevor auf Kühl geschaltet wird
+    cpuHot: 75,        // CPU-Temperatur (°C), ab der es heiß ist …
+    cpuHotFor: 60000,  // … wenn sie so lange darüber liegt
+    hold: 120000       // Kühl bleibt so lange nach dem letzten Anlass
+};
+
+function fanAutoInit() {
+    return { gpuSince: null, hotSince: null, lastCause: null, cause: null };
+}
+
+// Ein Schritt. sample = { time, dt, temp, gpuBusy, kfd (Liste der ROCm-Prozesse), gpuAuto }.
+// Liefert { state, mode, reason }; reason = { code: "gpu"|"cpu"|"hold"|"warm"|"idle", value, name }
+function fanAutoStep(state, sample, cfg) {
+    var c = cfg || fanAutoConfig;
+    var now = sample.time;
+    var start = now - Math.max(0, sample.dt || 0);
+    // GPU rechnet: die GPU-Automatik hat KI gewählt, oder hohe Last bei einem ROCm-Prozess. Nur ein offenes
+    // /dev/kfd reicht nicht: Ollama hält es, solange ein Modell geladen ist, auch ohne zu rechnen
+    var kfd = sample.kfd || [];
+    var gpu = sample.gpuAuto === "ki" || (kfd.length > 0 && sample.gpuBusy >= c.gpuBusy);
+    var hot = sample.temp >= c.cpuHot;
+    var s = {
+        gpuSince: gpu ? (state.gpuSince !== null ? state.gpuSince : start) : null,
+        hotSince: hot ? (state.hotSince !== null ? state.hotSince : start) : null,
+        lastCause: state.lastCause,
+        cause: state.cause
+    };
+    var name = kfd.length > 0 ? kfd[0] : "ROCm";
+    var reason = null;
+    if (s.gpuSince !== null && (sample.gpuAuto === "ki" || now - s.gpuSince >= c.gpuFor)) {
+        s.cause = { code: "gpu", value: Math.round(sample.gpuBusy), name: name };
+    } else if (s.hotSince !== null && now - s.hotSince >= c.cpuHotFor) {
+        s.cause = { code: "cpu", value: Math.round(sample.temp), name: "" };
+    } else {
+        s.cause = null;
+    }
+    if (s.cause) {
+        s.lastCause = { time: now, code: s.cause.code, value: s.cause.value, name: s.cause.name };
+        reason = s.cause;
+    } else if (s.lastCause && now - s.lastCause.time < c.hold) {
+        reason = { code: "hold", value: Math.max(1, Math.ceil((c.hold - (now - s.lastCause.time)) / 1000)), name: "" };
+    } else if (s.hotSince !== null) {
+        reason = { code: "warm", value: Math.round(sample.temp), name: "" };
+    } else {
+        reason = { code: "idle", value: Math.round(sample.temp), name: "" };
+    }
+    return { state: s, mode: s.cause || reason.code === "hold" ? "cool" : "normal", reason: reason };
+}
+
+// Spalten der Prozessliste, nach denen sortiert werden kann. Ausgewählt werden die n Prozesse immer nach
+// CPU (bei "mem" nach RAM); "pid" und "name" ordnen nur diese Auswahl um.
+var sortKeys = ["pid", "name", "cpu", "mem"];
+
+// Ohne Umkehrung: CPU und RAM absteigend, PID und Name aufsteigend
+function sortDescending(sortBy, reverse) {
+    var desc = sortBy === "cpu" || sortBy === "mem";
+    return reverse ? !desc : desc;
+}
+
+// Klick auf eine Spalte: dieselbe Spalte kehrt die Reihenfolge um, eine andere sortiert neu in ihrer Grundrichtung
+function nextSort(sortBy, reverse, key) {
+    if (sortKeys.indexOf(key) < 0) return { sortBy: sortBy, reverse: reverse };
+    return key === sortBy ? { sortBy: sortBy, reverse: !reverse } : { sortBy: key, reverse: false };
+}
+
+// Pfeil hinter der Spaltenüberschrift
+function sortArrow(sortBy, reverse) {
+    return sortDescending(sortBy, reverse) ? "▾" : "▴";
+}
+
+function compareProcs(a, b, sortBy) {
+    var ca = isNaN(a.cpu) ? -1 : a.cpu;
+    var cb = isNaN(b.cpu) ? -1 : b.cpu;
+    if (sortBy === "pid") return a.pid - b.pid;
+    if (sortBy === "name") {
+        var na = a.name.toLowerCase();
+        var nb = b.name.toLowerCase();
+        return na < nb ? -1 : na > nb ? 1 : a.pid - b.pid;
+    }
+    if (sortBy === "mem") return a.mem - b.mem || a.pid - b.pid;
+    return ca - cb || a.mem - b.mem;
+}
+
 // Top-n-Prozesse. cpu = Anteil an der Gesamt-CPU (alle Kerne) seit der letzten Messung,
-// NaN solange es keine Vergleichsmessung gibt. sortBy: "cpu" oder "mem"
-function topProcesses(prev, cur, sortBy, n, pageSize) {
+// NaN solange es keine Vergleichsmessung gibt. sortBy: siehe sortKeys; reverse kehrt die Reihenfolge um
+function topProcesses(prev, cur, sortBy, n, pageSize, reverse) {
     if (!cur.procs) return [];
     var dTotal = prev ? cur.cpuTotal - prev.cpuTotal : 0;
     var list = [];
@@ -239,13 +455,21 @@ function topProcesses(prev, cur, sortBy, n, pageSize) {
         }
         list.push({ pid: Number(pid), name: p.name, cpu: cpu, mem: p.rssPages * pageSize });
     }
-    list.sort(function (a, b) {
-        if (sortBy === "mem") return b.mem - a.mem;
-        var ca = isNaN(a.cpu) ? -1 : a.cpu;
-        var cb = isNaN(b.cpu) ? -1 : b.cpu;
-        return cb - ca || b.mem - a.mem;
+    var pick = sortBy === "mem" ? "mem" : "cpu";
+    list.sort(function (a, b) { return compareProcs(b, a, pick); });
+    var top = list.slice(0, n);
+    var desc = sortDescending(sortBy, reverse);
+    top.sort(function (a, b) { return desc ? compareProcs(b, a, sortBy) : compareProcs(a, b, sortBy); });
+    return top;
+}
+
+// Prozessliste als Text für die Zwischenablage: Kopfzeile, dann je Prozess PID, Name, CPU, RAM (durch Tabs getrennt)
+function processTable(list) {
+    var rows = ["PID\tName\tCPU\tRAM"];
+    (list || []).forEach(function (p) {
+        rows.push(p.pid + "\t" + p.name + "\t" + (isNaN(p.cpu) || p.cpu < 0 ? "" : p.cpu.toFixed(1) + " %") + "\t" + formatBytes(p.mem));
     });
-    return list.slice(0, n);
+    return rows.join("\n") + "\n";
 }
 
 // Neuer Verlauf mit dem zusätzlichen Wert; Werte, die älter als span sind, fallen heraus
@@ -282,11 +506,13 @@ function formatRate(bytesPerSec) {
 }
 
 // Werte, die im Panel und im Popup stehen können, in der Standardreihenfolge
-var itemKeysInOrder = ["power", "cpu", "mem", "temp", "net", "watts", "procs"];
+var itemKeysInOrder = ["power", "cpu", "mem", "temp", "net", "watts", "fans", "procs"];
+// stehen nur im Popup, nie im Panel
+var popupOnlyKeys = ["fans", "procs"];
 
 function defaultItem(key, legacy) {
     var old = legacy || {};
-    var panel = { net: old.net === true, temp: old.temp !== false, watts: old.watts !== false, procs: false };
+    var panel = { net: old.net === true, temp: old.temp !== false, watts: old.watts !== false, fans: false, procs: false };
     return { key: key, panel: key in panel ? panel[key] : true, popup: key !== "watts" };
 }
 
@@ -307,7 +533,7 @@ function layoutItems(stored, legacy) {
         var key = list[i] ? list[i].key : "";
         if (itemKeysInOrder.indexOf(key) < 0 || seen[key]) continue;
         seen[key] = true;
-        items.push({ key: key, panel: key !== "procs" && list[i].panel === true, popup: list[i].popup === true });
+        items.push({ key: key, panel: popupOnlyKeys.indexOf(key) < 0 && list[i].panel === true, popup: list[i].popup === true });
     }
     itemKeysInOrder.forEach(function (k) {
         if (!seen[k]) items.push(defaultItem(k, legacy));

@@ -41,6 +41,7 @@ ColumnLayout {
         if (key === "net") return i18n("Network ↓/↑");
         if (key === "watts") return i18n("Power draw on battery");
         if (key === "procs") return i18n("Top 10 processes");
+        if (key === "fans") return i18n("Fans (CoolerControl)");
         return key === "cpu" ? "CPU" : "RAM";
     }
 
@@ -172,7 +173,8 @@ ColumnLayout {
                     QQC2.CheckBox {
                         id: panelCheck
                         anchors.centerIn: parent
-                        visible: row.movable
+                        // Lüfter und Prozessliste gibt es nur im Popup
+                        visible: Parse.popupOnlyKeys.indexOf(row.item.key) < 0
                         checked: row.item.panel
                         Accessible.name: editor.itemTitle(row.item.key) + ": " + i18n("Panel")
                         onToggled: {

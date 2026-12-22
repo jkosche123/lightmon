@@ -111,14 +111,16 @@ ColumnLayout {
         }
     }
 
+    // Spaltenüberschrift; Klick sortiert, ein zweiter Klick kehrt die Reihenfolge um
     component SortHeader: PlasmaComponents3.Label {
         property string key
         property string title
         readonly property bool active: view.lm.sortBy === key
-        text: title + (active ? " ▾" : "")
+        text: title + (active ? " " + Parse.sortArrow(key, view.lm.sortReverse) : "")
         font.pointSize: view.smallPointSize
         color: active ? Kirigami.Theme.highlightColor : Kirigami.Theme.textColor
         horizontalAlignment: Text.AlignRight
+        elide: Text.ElideRight
         MouseArea {
             anchors.fill: parent
             cursorShape: Qt.PointingHandCursor
@@ -126,8 +128,42 @@ ColumnLayout {
         }
     }
 
+    // Überschrift eines Abschnitts zum Ein- und Ausklappen
+    component SectionHeader: Item {
+        id: section
+        property string title
+        property bool open: true
+        signal toggled()
+        Layout.fillWidth: true
+        implicitHeight: sectionRow.implicitHeight
+        RowLayout {
+            id: sectionRow
+            anchors.fill: parent
+            spacing: Kirigami.Units.smallSpacing
+            opacity: sectionMouse.containsMouse ? 1 : 0.7
+            Kirigami.Icon {
+                source: section.open ? "go-down-symbolic" : "go-next-symbolic"
+                Layout.preferredWidth: Math.round(sectionLabel.implicitHeight)
+                Layout.preferredHeight: Layout.preferredWidth
+            }
+            PlasmaComponents3.Label {
+                id: sectionLabel
+                text: section.title
+                font.pointSize: view.smallPointSize
+                Layout.fillWidth: true
+            }
+        }
+        MouseArea {
+            id: sectionMouse
+            anchors.fill: parent
+            hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor
+            onClicked: section.toggled()
+        }
+    }
+
     // Kacheln in der eingestellten Reihenfolge, ab fünf in zwei Zeilen
-    readonly property var tileKeys: lm.popupKeys.filter(key => key !== "power" && key !== "procs"
+    readonly property var tileKeys: lm.popupKeys.filter(key => key !== "power" && key !== "procs" && key !== "fans"
         && (key !== "watts" || lm.batteryFiles !== ""))
 
     function tileTitle(key) {
@@ -161,122 +197,30 @@ ColumnLayout {
         return spark(lm.wattsHistory, 0, 20);
     }
 
-    GridLayout {
-        visible: view.tileKeys.length > 0
-        columns: view.tileKeys.length > 4 ? 3 : Math.max(1, view.tileKeys.length)
-        Layout.fillWidth: true
-        columnSpacing: Kirigami.Units.smallSpacing
-        rowSpacing: Kirigami.Units.smallSpacing
-
-        Repeater {
-            model: view.tileKeys
-            delegate: Tile {
-                required property string modelData
-                title: view.tileTitle(modelData)
-                value: view.tileValue(modelData)
-                widest: modelData === "net" ? "↓ 999.9 KiB/s" : "100 %"
-                sub: view.tileSub(modelData)
-                points: view.tilePoints(modelData)
-            }
-        }
-    }
-
-    // Umschalter für das Energieprofil
-    PlasmaComponents3.Label {
-        visible: profileSwitch.visible
-        text: i18n("Power profile")
-        font.pointSize: view.smallPointSize
-        opacity: 0.7
-    }
-    RowLayout {
-        id: profileSwitch
-        visible: view.lm.powerProfiles.length > 0 && view.lm.popupKeys.indexOf("power") >= 0
-        Layout.fillWidth: true
-        spacing: Kirigami.Units.smallSpacing
-
-        // die Profile und als vierter Eintrag die Automatik
-        Repeater {
-            model: view.lm.powerProfiles.concat(["auto"])
-
-            delegate: Rectangle {
-                id: segment
-                required property string modelData
-                readonly property bool active: modelData === "auto" ? view.lm.autoOn
-                    : !view.lm.autoOn && modelData === view.lm.powerProfile
-                Layout.fillWidth: true
-                Layout.preferredWidth: 1
-                implicitHeight: segmentRow.implicitHeight + Kirigami.Units.smallSpacing * 2
-                radius: 3
-                color: Qt.rgba(Kirigami.Theme.highlightColor.r, Kirigami.Theme.highlightColor.g, Kirigami.Theme.highlightColor.b,
-                    active ? 0.2 : segmentMouse.containsMouse ? 0.1 : 0)
-                border.width: 1
-                border.color: active ? Kirigami.Theme.highlightColor
-                    : Qt.rgba(Kirigami.Theme.textColor.r, Kirigami.Theme.textColor.g, Kirigami.Theme.textColor.b, 0.2)
-
-                RowLayout {
-                    id: segmentRow
-                    anchors.centerIn: parent
-                    width: Math.min(implicitWidth, parent.width - Kirigami.Units.smallSpacing * 2)
-                    spacing: Kirigami.Units.smallSpacing
-                    Kirigami.Icon {
-                        source: view.lm.profileIconFor(segment.modelData)
-                        isMask: true
-                        color: view.lm.profileColor(segment.modelData)
-                        Layout.preferredWidth: Math.round(segmentLabel.implicitHeight)
-                        Layout.preferredHeight: Layout.preferredWidth
-                    }
-                    PlasmaComponents3.Label {
-                        id: segmentLabel
-                        text: view.lm.profileName(segment.modelData)
-                        elide: Text.ElideRight
-                        Layout.fillWidth: true
-                    }
-                }
-                MouseArea {
-                    id: segmentMouse
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    cursorShape: Qt.PointingHandCursor
-                    onClicked: view.lm.chooseProfile(segment.modelData)
-                }
-            }
-        }
-    }
-    // "Automatik → Leistung (CPU 63 %)"
-    PlasmaComponents3.Label {
-        visible: profileSwitch.visible && view.lm.autoOn
-        text: view.lm.profileStatus(true)
-        font.pointSize: view.smallPointSize
-        opacity: 0.7
-        elide: Text.ElideRight
-        Layout.fillWidth: true
+    // Prozessliste zuoberst, darunter Kennzahlen, Energieprofil und Lüfter
+    SectionHeader {
+        visible: view.lm.showProcs
+        title: i18n("Top 10 processes")
+        open: view.lm.procsOpen
+        onToggled: view.lm.toggleProcs()
     }
 
     // Kopfzeile der Prozessliste
     RowLayout {
-        visible: view.lm.showProcs
+        visible: view.lm.procsOpen
         Layout.fillWidth: true
-        Layout.topMargin: Kirigami.Units.smallSpacing
         Layout.leftMargin: Kirigami.Units.smallSpacing
         Layout.rightMargin: Kirigami.Units.smallSpacing
         spacing: Kirigami.Units.smallSpacing
 
-        PlasmaComponents3.Label {
-            text: "PID"
-            font.pointSize: view.smallPointSize
-            Layout.preferredWidth: view.pidWidth
-        }
-        PlasmaComponents3.Label {
-            text: i18n("Process")
-            font.pointSize: view.smallPointSize
-            Layout.fillWidth: true
-        }
+        SortHeader { key: "pid"; title: "PID"; horizontalAlignment: Text.AlignLeft; Layout.preferredWidth: view.pidWidth }
+        SortHeader { key: "name"; title: i18n("Process"); horizontalAlignment: Text.AlignLeft; Layout.fillWidth: true }
         SortHeader { key: "cpu"; title: "CPU"; Layout.preferredWidth: view.cpuWidth }
         SortHeader { key: "mem"; title: "RAM"; Layout.preferredWidth: view.memWidth }
     }
 
     Rectangle {
-        visible: view.lm.showProcs
+        visible: view.lm.procsOpen
         Layout.fillWidth: true
         implicitHeight: 1
         color: Qt.rgba(Kirigami.Theme.textColor.r, Kirigami.Theme.textColor.g, Kirigami.Theme.textColor.b, 0.15)
@@ -297,7 +241,7 @@ ColumnLayout {
     }
 
     PlasmaComponents3.Label {
-        visible: view.lm.showProcs && view.lm.topProcs.length === 0
+        visible: view.lm.procsOpen && view.lm.topProcs.length === 0
         text: i18n("Reading processes…")
         opacity: 0.7
         Layout.alignment: Qt.AlignHCenter
@@ -343,6 +287,7 @@ ColumnLayout {
         id: rowMenu
         property int pid: 0
         property string procName: ""
+        property string cmdline: ""
 
         PlasmaComponents3.MenuItem {
             // PID als Text übergeben: i18n() würde Zahlen mit Tausenderpunkt formatieren
@@ -350,6 +295,22 @@ ColumnLayout {
             icon.name: "edit-copy"
             onTriggered: clipboardHelper.copyText(String(rowMenu.pid))
         }
+        PlasmaComponents3.MenuItem {
+            text: i18n("Copy name")
+            icon.name: "edit-copy"
+            onTriggered: clipboardHelper.copyText(rowMenu.procName)
+        }
+        PlasmaComponents3.MenuItem {
+            text: i18n("Copy command line")
+            icon.name: "edit-copy"
+            onTriggered: clipboardHelper.copyText(rowMenu.cmdline || rowMenu.procName)
+        }
+        PlasmaComponents3.MenuItem {
+            text: i18n("Copy list")
+            icon.name: "edit-copy"
+            onTriggered: clipboardHelper.copyText(Parse.processTable(view.lm.topProcs))
+        }
+        PlasmaComponents3.MenuSeparator {}
         PlasmaComponents3.MenuItem {
             text: i18n("End…")
             icon.name: "process-stop"
@@ -385,12 +346,12 @@ ColumnLayout {
                 onContainsMouseChanged: {
                     if (containsMouse) view.lm.fetchCmdline(row.pid);
                 }
+                // Links- und Rechtsklick öffnen das Menü (PID, Name, Befehlszeile, Liste kopieren, beenden)
                 onClicked: mouse => {
-                    if (mouse.button === Qt.RightButton) {
-                        rowMenu.pid = row.pid;
-                        rowMenu.procName = row.name;
-                        rowMenu.popup();
-                    }
+                    rowMenu.pid = row.pid;
+                    rowMenu.procName = row.name;
+                    rowMenu.cmdline = row.cmdline;
+                    rowMenu.popup();
                 }
             }
 
@@ -497,12 +458,195 @@ ColumnLayout {
         Layout.fillWidth: true
     }
 
+    GridLayout {
+        visible: view.tileKeys.length > 0
+        Layout.topMargin: view.lm.showProcs ? Kirigami.Units.smallSpacing : 0
+        columns: view.tileKeys.length > 4 ? 3 : Math.max(1, view.tileKeys.length)
+        Layout.fillWidth: true
+        columnSpacing: Kirigami.Units.smallSpacing
+        rowSpacing: Kirigami.Units.smallSpacing
+
+        Repeater {
+            model: view.tileKeys
+            delegate: Tile {
+                required property string modelData
+                title: view.tileTitle(modelData)
+                value: view.tileValue(modelData)
+                widest: modelData === "net" ? "↓ 999.9 KiB/s" : "100 %"
+                sub: view.tileSub(modelData)
+                points: view.tilePoints(modelData)
+            }
+        }
+    }
+
+    // Umschalter für das Energieprofil
+    PlasmaComponents3.Label {
+        visible: profileSwitch.visible
+        text: i18n("Power profile")
+        font.pointSize: view.smallPointSize
+        opacity: 0.7
+    }
+    RowLayout {
+        id: profileSwitch
+        visible: view.lm.powerProfiles.length > 0 && view.lm.popupKeys.indexOf("power") >= 0
+        Layout.fillWidth: true
+        spacing: Kirigami.Units.smallSpacing
+
+        // die Profile und als vierter Eintrag die Automatik
+        Repeater {
+            model: view.lm.powerProfiles.concat(["auto"])
+
+            delegate: Rectangle {
+                id: segment
+                required property string modelData
+                readonly property bool active: modelData === "auto" ? view.lm.autoOn
+                    : !view.lm.autoOn && modelData === view.lm.powerProfile
+                Layout.fillWidth: true
+                Layout.preferredWidth: 1
+                implicitHeight: segmentRow.implicitHeight + Kirigami.Units.smallSpacing * 2
+                radius: 3
+                color: Qt.rgba(Kirigami.Theme.highlightColor.r, Kirigami.Theme.highlightColor.g, Kirigami.Theme.highlightColor.b,
+                    active ? 0.2 : segmentMouse.containsMouse ? 0.1 : 0)
+                border.width: 1
+                border.color: active ? Kirigami.Theme.highlightColor
+                    : Qt.rgba(Kirigami.Theme.textColor.r, Kirigami.Theme.textColor.g, Kirigami.Theme.textColor.b, 0.2)
+
+                RowLayout {
+                    id: segmentRow
+                    anchors.centerIn: parent
+                    width: Math.min(implicitWidth, parent.width - Kirigami.Units.smallSpacing * 2)
+                    spacing: Kirigami.Units.smallSpacing
+                    Kirigami.Icon {
+                        source: view.lm.profileIconFor(segment.modelData)
+                        isMask: true
+                        color: view.lm.profileColor(segment.modelData)
+                        Layout.preferredWidth: Math.round(segmentLabel.implicitHeight)
+                        Layout.preferredHeight: Layout.preferredWidth
+                    }
+                    PlasmaComponents3.Label {
+                        id: segmentLabel
+                        text: view.lm.profileName(segment.modelData)
+                        elide: Text.ElideRight
+                        Layout.fillWidth: true
+                    }
+                }
+                MouseArea {
+                    id: segmentMouse
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: view.lm.chooseProfile(segment.modelData)
+                }
+            }
+        }
+    }
+    // "Automatik → Leistung (CPU 63 %)"
+    PlasmaComponents3.Label {
+        visible: profileSwitch.visible && view.lm.autoOn
+        text: view.lm.profileStatus(true)
+        font.pointSize: view.smallPointSize
+        opacity: 0.7
+        elide: Text.ElideRight
+        Layout.fillWidth: true
+    }
+
+    // Lüfter über CoolerControl: Modus wählen, Drehzahl und Tastgrad
+    SectionHeader {
+        visible: view.lm.showFans
+        title: i18n("Fans")
+        open: view.lm.fansOpen
+        onToggled: view.lm.toggleFans()
+    }
+    RowLayout {
+        id: fanSwitch
+        visible: view.lm.fansOpen
+        Layout.fillWidth: true
+        spacing: Kirigami.Units.smallSpacing
+
+        Repeater {
+            model: Parse.fanModes.concat(["auto"])
+
+            delegate: Rectangle {
+                id: fanSegment
+                required property string modelData
+                readonly property bool active: modelData === "auto" ? view.lm.fanAutoOn
+                    : !view.lm.fanAutoOn && modelData === view.lm.fanActive
+                Layout.fillWidth: true
+                Layout.preferredWidth: 1
+                implicitHeight: fanSegmentRow.implicitHeight + Kirigami.Units.smallSpacing * 2
+                radius: 3
+                opacity: view.lm.fanPending !== "" && view.lm.fanPending !== modelData ? 0.6 : 1
+                color: Qt.rgba(Kirigami.Theme.highlightColor.r, Kirigami.Theme.highlightColor.g, Kirigami.Theme.highlightColor.b,
+                    active ? 0.2 : fanSegmentMouse.containsMouse ? 0.1 : 0)
+                border.width: 1
+                border.color: active ? Kirigami.Theme.highlightColor
+                    : Qt.rgba(Kirigami.Theme.textColor.r, Kirigami.Theme.textColor.g, Kirigami.Theme.textColor.b, 0.2)
+
+                RowLayout {
+                    id: fanSegmentRow
+                    anchors.centerIn: parent
+                    width: Math.min(implicitWidth, parent.width - Kirigami.Units.smallSpacing * 2)
+                    spacing: Kirigami.Units.smallSpacing
+                    Kirigami.Icon {
+                        source: view.lm.fanModeIcon(fanSegment.modelData)
+                        Layout.preferredWidth: Math.round(fanSegmentLabel.implicitHeight)
+                        Layout.preferredHeight: Layout.preferredWidth
+                    }
+                    PlasmaComponents3.Label {
+                        id: fanSegmentLabel
+                        text: view.lm.fanModeName(fanSegment.modelData)
+                        elide: Text.ElideRight
+                        Layout.fillWidth: true
+                    }
+                }
+                MouseArea {
+                    id: fanSegmentMouse
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: view.lm.chooseFanMode(fanSegment.modelData)
+                }
+            }
+        }
+    }
+    // "Automatik → Kühl (ollama rechnet, GPU 96 %)" oder was fehlt
+    PlasmaComponents3.Label {
+        visible: view.lm.fansOpen && text !== ""
+        text: view.lm.fanError !== "" ? view.lm.fanErrorText() : view.lm.fanAutoOn ? view.lm.fanStatus(true) : ""
+        color: view.lm.fanError !== "" ? Kirigami.Theme.neutralTextColor : Kirigami.Theme.textColor
+        font.pointSize: view.smallPointSize
+        opacity: view.lm.fanError !== "" ? 1 : 0.7
+        wrapMode: Text.WordWrap
+        Layout.fillWidth: true
+    }
+    RowLayout {
+        visible: view.lm.fansOpen && view.lm.fans !== null
+        Layout.fillWidth: true
+        spacing: Kirigami.Units.smallSpacing
+
+        Tile {
+            title: i18n("CPU fan")
+            value: view.lm.fans ? view.lm.rpmText(view.lm.fans.cpuRpm) : ""
+            widest: "2888 rpm"
+            sub: view.lm.fans ? i18n("Duty %1 %", String(Math.round(view.lm.fans.cpuDuty))) : ""
+            points: view.spark(view.lm.cpuFanHistory, 0, 2000)
+        }
+        Tile {
+            title: i18n("Case fans")
+            value: view.lm.fans ? view.lm.rpmText(Parse.average(view.lm.fans.caseRpm)) : ""
+            widest: "2888 rpm"
+            sub: view.lm.fans ? i18n("Duty %1 %", String(Math.round(Parse.average(view.lm.fans.caseDuty))))
+                + " · " + view.lm.fans.caseRpm.map(v => isNaN(v) ? "–" : String(v)).join(" / ") : ""
+        }
+    }
+
+
     RowLayout {
         Layout.fillWidth: true
         Layout.topMargin: Kirigami.Units.smallSpacing
 
         PlasmaComponents3.Label {
-            text: view.lm.showProcs ? i18n("Right-click a row: copy PID / end process") : ""
+            text: view.lm.procsOpen ? i18n("Click a row: copy PID / end process") : ""
             font.pointSize: view.smallPointSize
             opacity: 0.7
             elide: Text.ElideRight

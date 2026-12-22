@@ -24,6 +24,7 @@
                     { "key": "temp", "panel": true, "popup": true },
                     { "key": "net", "panel": false, "popup": true },
                     { "key": "watts", "panel": true, "popup": false },
+                    { "key": "fans", "panel": false, "popup": true },
                     { "key": "procs", "panel": false, "popup": true }
                 ]
             },
@@ -38,6 +39,7 @@
                     { "key": "temp", "panel": true, "popup": true },
                     { "key": "net", "panel": false, "popup": true },
                     { "key": "watts", "panel": true, "popup": false },
+                    { "key": "fans", "panel": false, "popup": true },
                     { "key": "procs", "panel": false, "popup": true }
                 ]
             },
@@ -52,6 +54,7 @@
                     { "key": "temp", "panel": true, "popup": true },
                     { "key": "net", "panel": false, "popup": true },
                     { "key": "watts", "panel": true, "popup": false },
+                    { "key": "fans", "panel": false, "popup": true },
                     { "key": "procs", "panel": false, "popup": true }
                 ]
             },
@@ -66,6 +69,7 @@
                     { "key": "temp", "panel": true, "popup": true },
                     { "key": "net", "panel": true, "popup": true },
                     { "key": "watts", "panel": true, "popup": true },
+                    { "key": "fans", "panel": false, "popup": true },
                     { "key": "procs", "panel": false, "popup": true }
                 ]
             }
@@ -98,6 +102,26 @@
         "default": true
     },
     "autoProfile": {
+        "type": "generic",
+        "default": false
+    },
+    "fanAuto": {
+        "type": "generic",
+        "default": false
+    },
+    "fansCollapsed": {
+        "type": "generic",
+        "default": false
+    },
+    "procsCollapsed": {
+        "type": "generic",
+        "default": false
+    },
+    "sortBy": {
+        "type": "generic",
+        "default": "cpu"
+    },
+    "sortReverse": {
         "type": "generic",
         "default": false
     }

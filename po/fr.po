@@ -75,8 +75,6 @@ msgstr "Impossible de terminer « %1 » : permission refusée"
 msgid "Could not end “%1”: %2"
 msgstr "Impossible de terminer « %1 » : %2"
 
-msgid "Right-click a row: copy PID / end process"
-msgstr "Clic droit sur une ligne : copier le PID / terminer"
 
 msgid "Click a row: copy PID / end process"
 msgstr "Clic sur une ligne : copier le PID / terminer"
@@ -200,3 +198,78 @@ msgstr "Profil d’énergie automatique désactivé"
 
 msgid "The power profile was changed elsewhere to “%1”."
 msgstr "Le profil d’énergie a été changé ailleurs en « %1 »."
+
+msgid "Fans"
+msgstr "Ventilateurs"
+
+msgid "Fans (CoolerControl)"
+msgstr "Ventilateurs (CoolerControl)"
+
+msgid "Quiet"
+msgstr "Silencieux"
+
+msgid "Normal"
+msgstr "Normal"
+
+msgid "Cool"
+msgstr "Frais"
+
+msgid "CPU fan"
+msgstr "Ventilateur CPU"
+
+msgid "Case fans"
+msgstr "Ventilateurs du boîtier"
+
+msgid "Duty %1 %"
+msgstr "Cycle %1 %"
+
+msgid "%1 rpm"
+msgstr "%1 tr/min"
+
+msgid "%1 computing, GPU %2 %"
+msgstr "%1 calcule, GPU %2 %"
+
+msgid "CPU %1 °C for a minute"
+msgstr "CPU à %1 °C depuis une minute"
+
+msgid "CPU %1 °C"
+msgstr "CPU %1 °C"
+
+msgid "Automatic fan mode turned off"
+msgstr "Mode automatique des ventilateurs désactivé"
+
+msgid "The fan mode was changed in CoolerControl."
+msgstr "Le mode des ventilateurs a été changé dans CoolerControl."
+
+msgid "Could not switch the fan mode"
+msgstr "Impossible de changer le mode des ventilateurs"
+
+msgid "No CoolerControl access token – see README, section “Fans”."
+msgstr "Aucun jeton d’accès CoolerControl – voir le README, section « Ventilateurs »."
+
+msgid "CoolerControl rejected the access token. Create a new one."
+msgstr "CoolerControl a refusé le jeton d’accès. Créez-en un nouveau."
+
+msgid "The access token is read-only. Create one with write access."
+msgstr "Le jeton d’accès est en lecture seule. Créez-en un avec droit d’écriture."
+
+msgid "CoolerControl is not reachable."
+msgstr "CoolerControl est injoignable."
+
+msgid "The fan modes are missing in CoolerControl. Run “tools/fans-setup.sh setup”."
+msgstr "Les modes des ventilateurs manquent dans CoolerControl. Lancez « tools/fans-setup.sh setup »."
+
+msgid "CoolerControl error (HTTP %1)"
+msgstr "Erreur CoolerControl (HTTP %1)"
+
+msgid "Copy name"
+msgstr "Copier le nom"
+
+msgid "Copy command line"
+msgstr "Copier la ligne de commande"
+
+msgid "Copy list"
+msgstr "Copier la liste"
+
+msgid "Copied"
+msgstr "Copié"

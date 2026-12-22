@@ -28,6 +28,7 @@ def item_title(key):
     return {
         "power": _("Power profile"), "cpu": "CPU", "mem": "RAM", "temp": _("CPU temperature"),
         "net": _("Network ↓/↑"), "watts": _("Power draw on battery"), "procs": _("Top 10 processes"),
+        "fans": _("Fans (CoolerControl)"),
     }[key]
 
 
@@ -120,8 +121,10 @@ class LayoutEditor(SettingsWidget):
             row["title"].set_text(item_title(item["key"]))
             row["panel"].set_active(item["panel"])
             row["popup"].set_active(item["popup"])
-            row["panel"].set_opacity(1 if movable else 0)
-            row["panel"].set_sensitive(movable)
+            # Lüfter und Prozessliste gibt es nur im Popup
+            panel = item["key"] not in ("fans", "procs")
+            row["panel"].set_opacity(1 if panel else 0)
+            row["panel"].set_sensitive(panel)
             row["up"].set_sensitive(movable and i > 0)
             row["down"].set_sensitive(movable and i < len(items) - 2)
             row["up"].set_opacity(1 if movable else 0)

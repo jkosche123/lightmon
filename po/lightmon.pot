@@ -74,8 +74,6 @@ msgstr ""
 msgid "Could not end “%1”: %2"
 msgstr ""
 
-msgid "Right-click a row: copy PID / end process"
-msgstr ""
 
 msgid "Click a row: copy PID / end process"
 msgstr ""
@@ -198,4 +196,79 @@ msgid "Automatic power profile turned off"
 msgstr ""
 
 msgid "The power profile was changed elsewhere to “%1”."
+msgstr ""
+
+msgid "Fans"
+msgstr ""
+
+msgid "Fans (CoolerControl)"
+msgstr ""
+
+msgid "Quiet"
+msgstr ""
+
+msgid "Normal"
+msgstr ""
+
+msgid "Cool"
+msgstr ""
+
+msgid "CPU fan"
+msgstr ""
+
+msgid "Case fans"
+msgstr ""
+
+msgid "Duty %1 %"
+msgstr ""
+
+msgid "%1 rpm"
+msgstr ""
+
+msgid "%1 computing, GPU %2 %"
+msgstr ""
+
+msgid "CPU %1 °C for a minute"
+msgstr ""
+
+msgid "CPU %1 °C"
+msgstr ""
+
+msgid "Automatic fan mode turned off"
+msgstr ""
+
+msgid "The fan mode was changed in CoolerControl."
+msgstr ""
+
+msgid "Could not switch the fan mode"
+msgstr ""
+
+msgid "No CoolerControl access token – see README, section “Fans”."
+msgstr ""
+
+msgid "CoolerControl rejected the access token. Create a new one."
+msgstr ""
+
+msgid "The access token is read-only. Create one with write access."
+msgstr ""
+
+msgid "CoolerControl is not reachable."
+msgstr ""
+
+msgid "The fan modes are missing in CoolerControl. Run “tools/fans-setup.sh setup”."
+msgstr ""
+
+msgid "CoolerControl error (HTTP %1)"
+msgstr ""
+
+msgid "Copy name"
+msgstr ""
+
+msgid "Copy command line"
+msgstr ""
+
+msgid "Copy list"
+msgstr ""
+
+msgid "Copied"
 msgstr ""

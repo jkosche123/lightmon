@@ -60,6 +60,27 @@ PlasmoidItem {
     // nach einem gescheiterten Wechsel erst später wieder versuchen (z. B. wenn die Sitzung nicht aktiv ist)
     property double autoRetryAt: 0
 
+    // Lüfter über CoolerControl (Logik in parse.js): Probe, letzte Messung, UIDs der Modi, aktiver Modus
+    property var fanProbe: null
+    property var fans: null
+    property var fanUids: ({})
+    property string fanActive: ""
+    // Code des letzten Fehlers (siehe fanErrorText), "" = alles in Ordnung
+    property string fanError: ""
+    property int fanHttp: 0
+    // Ziel eines laufenden Wechsels; solange gesetzt, geht kein weiterer Befehl an CoolerControl
+    property string fanPending: ""
+    readonly property bool fanAvailable: fanProbe !== null && fanProbe.hwmon !== ""
+    readonly property bool showFans: fanAvailable && popupKeys.indexOf("fans") >= 0
+    readonly property bool fansOpen: showFans && !Plasmoid.configuration.fansCollapsed
+    readonly property bool fanAutoOn: Plasmoid.configuration.fanAuto && fanAvailable
+    property var fanAutoState: null
+    property var fanAutoReason: null
+    // Modus, den die Automatik zuletzt sicher gesetzt hat; weicht der aktive davon ab, hat ihn jemand anders gewählt
+    property string fanApplied: ""
+    property double fanRetryAt: 0
+    property var cpuFanHistory: []
+
     // Entladeleistung des Akkus, NaN am Netz oder ohne Akku
     property string batteryFiles: ""
     property real watts: NaN
@@ -71,6 +92,8 @@ PlasmoidItem {
     readonly property var panelKeys: Parse.itemKeys(items, "panel")
     readonly property var popupKeys: Parse.itemKeys(items, "popup")
     readonly property bool showProcs: popupKeys.indexOf("procs") >= 0
+    // eingeklappt: Überschrift bleibt, die Prozesse werden dann gar nicht gelesen
+    readonly property bool procsOpen: showProcs && !Plasmoid.configuration.procsCollapsed
     readonly property bool showWatts: batteryFiles !== "" && (panelKeys.indexOf("watts") >= 0 || popupKeys.indexOf("watts") >= 0)
 
     // Verlauf für die Kurven im Popup
@@ -84,7 +107,8 @@ PlasmoidItem {
     readonly property string profileIcon: powerProfiles.indexOf(powerProfile) >= 0 ? profileIconFor(powerProfile) : ""
 
     // Prozessliste – wird nur gelesen, solange das Popup offen ist
-    property string sortBy: "cpu"
+    readonly property string sortBy: Parse.sortKeys.indexOf(Plasmoid.configuration.sortBy) >= 0 ? Plasmoid.configuration.sortBy : "cpu"
+    readonly property bool sortReverse: Plasmoid.configuration.sortReverse
     property var topProcs: []
     property real topMaxCpu: 0
     property real topMaxMem: 0
@@ -99,6 +123,8 @@ PlasmoidItem {
         + (tempFile !== "" ? " " + tempFile : "")
         + (showWatts ? " " + batteryFiles : "")
         + (powerProbed && powerService === "" ? " /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor" : "")
+    // Lüfter nur lesen, wenn jemand hinsieht (Popup, Tooltip) oder die Automatik sie braucht
+    readonly property bool fanReadNeeded: fanAvailable && (expanded || hovered || fanAutoOn)
 
     // Einmalig: Datei mit der CPU-Package-Temperatur (hwmon-Nummern ändern sich beim Booten) und Seitengröße
     readonly property string probeCommand: "T=; for h in /sys/class/hwmon/hwmon*; do "
@@ -147,8 +173,36 @@ PlasmoidItem {
         PlasmaCore.Action {
             isSeparator: true
             visible: root.powerProfiles.length > 0
+        },
+        PlasmaCore.Action {
+            text: i18n("Fans")
+            enabled: false
+            visible: root.fanAvailable
+        },
+        FanAction { id: fanQuietAction; mode: "quiet" },
+        FanAction { id: fanNormalAction; mode: "normal" },
+        FanAction { id: fanCoolAction; mode: "cool" },
+        FanAction { id: fanAutoAction; mode: "auto" },
+        PlasmaCore.Action {
+            isSeparator: true
+            visible: root.fanAvailable
         }
     ]
+
+    PlasmaCore.ActionGroup {
+        id: fanGroup
+    }
+
+    component FanAction: PlasmaCore.Action {
+        property string mode
+        text: root.fanModeName(mode)
+        icon.name: root.fanModeIcon(mode)
+        checkable: true
+        checked: mode === "auto" ? root.fanAutoOn : !root.fanAutoOn && root.fanActive === mode
+        actionGroup: fanGroup
+        visible: root.fanAvailable
+        onTriggered: root.chooseFanMode(mode)
+    }
 
     preferredRepresentation: compactRepresentation
     fullRepresentation: FullView {
@@ -162,6 +216,7 @@ PlasmoidItem {
         if (root.expanded) {
             sample(true);
             queryPower();
+            queryFans();
             quickSample.start();
         } else {
             topProcs = [];
@@ -234,6 +289,15 @@ PlasmoidItem {
         onTriggered: root.queryPower()
     }
 
+    // CoolerControl nach dem aktiven Modus fragen (z. B. in der Oberfläche umgestellt)
+    Timer {
+        interval: 30000
+        // nur solange das Popup offen ist oder die Automatik läuft; beim Öffnen fragt das Popup ohnehin sofort
+        running: root.fanAvailable && (root.expanded || root.fanAutoOn)
+        repeat: true
+        onTriggered: root.queryFans()
+    }
+
     Timer {
         id: clearKillMessage
         interval: 5000
@@ -243,6 +307,14 @@ PlasmoidItem {
     Component.onCompleted: {
         exec.connectSource(probeCommand);
         probePower();
+        probeFans();
+    }
+
+    onFanAutoOnChanged: {
+        fanAutoState = null;
+        fanAutoReason = null;
+        fanApplied = fanActive;
+        refreshTooltip();
     }
 
     onPowerProfileChanged: syncProfileMenu()
@@ -257,9 +329,9 @@ PlasmoidItem {
 
     function sample(forceProcs) {
         const now = Date.now();
-        const withProcs = expanded && showProcs && (forceProcs === true || now - procTime >= procIntervalMs - intervalMs / 2);
+        const withProcs = expanded && procsOpen && (forceProcs === true || now - procTime >= procIntervalMs - intervalMs / 2);
         if (withProcs) procTime = now;
-        exec.connectSource(statCommand + (withProcs ? "; cat /proc/[0-9]*/stat 2>/dev/null" : ""));
+        exec.connectSource(statCommand + (fanReadNeeded ? Parse.fanReadCommand(fanProbe) : "") + (withProcs ? "; cat /proc/[0-9]*/stat 2>/dev/null" : ""));
     }
 
     function refreshTooltip() {
@@ -290,6 +362,12 @@ PlasmoidItem {
             netHistory = Parse.historyAdd(netHistory, now, rxRate + txRate, historySpan);
             if (autoOn) runAuto(now, now - prevTime, cpu, Parse.corePeak(prev, cur));
         }
+        // nur wenn der Takt die Lüfter mitgelesen hat
+        if (fanAvailable && out.indexOf(fanProbe.hwmon + "/") >= 0) {
+            fans = Parse.parseFans(out);
+            cpuFanHistory = Parse.historyAdd(cpuFanHistory, now, fans.cpuRpm, historySpan);
+            if (fanAutoOn && prevTime > 0) runFanAuto(now, now - prevTime);
+        }
         if (expanded && cur.procs) {
             procPrev = procCur;
             procCur = cur;
@@ -302,7 +380,7 @@ PlasmoidItem {
 
     function refreshTop() {
         if (!procCur) return;
-        const list = Parse.topProcesses(procPrev, procCur, sortBy, topCount, pageSize);
+        const list = Parse.topProcesses(procPrev, procCur, sortBy, topCount, pageSize, sortReverse);
         let maxCpu = 0;
         let maxMem = 0;
         for (const p of list) {
@@ -314,9 +392,31 @@ PlasmoidItem {
         topProcs = list;
     }
 
+    // Klick auf eine Spaltenüberschrift; dieselbe Spalte noch einmal kehrt die Reihenfolge um
     function setSortBy(key) {
-        sortBy = key;
+        const next = Parse.nextSort(sortBy, sortReverse, key);
+        Plasmoid.configuration.sortBy = next.sortBy;
+        Plasmoid.configuration.sortReverse = next.reverse;
         refreshTop();
+    }
+
+    function toggleFans() {
+        Plasmoid.configuration.fansCollapsed = !Plasmoid.configuration.fansCollapsed;
+    }
+
+    // Aufklappen liest sofort neu, Einklappen verwirft die Liste
+    function toggleProcs() {
+        Plasmoid.configuration.procsCollapsed = !Plasmoid.configuration.procsCollapsed;
+        if (procsOpen) {
+            procPrev = null;
+            sample(true);
+            quickSample.start();
+        } else {
+            topProcs = [];
+            procPrev = null;
+            procCur = null;
+            pendingKill = null;
+        }
     }
 
     // Balkenlänge relativ zum größten Wert der aktuellen Sortierung
@@ -442,6 +542,142 @@ PlasmoidItem {
         if (r.profile !== powerProfile && autoPending === "" && now >= autoRetryAt) setPowerProfile(r.profile, true);
     }
 
+    // ---------- Lüfter ----------
+
+    function probeFans() {
+        aux.run(Parse.fanProbeCommand, data => {
+            fanProbe = Parse.parseFanProbe(data["stdout"] || "");
+            if (fanAvailable) queryFans();
+        });
+    }
+
+    // UIDs der drei Modi und den aktiven Modus abfragen
+    function queryFans() {
+        if (!fanAvailable || fanPending !== "") return;
+        aux.run(Parse.coolerControlCommand("GET", "/modes"), data => {
+            const modes = Parse.parseCoolerControl(data["stdout"]);
+            if (fanSetError(modes)) return;
+            fanUids = Parse.fanModeUids(modes.body);
+            if (Object.keys(fanUids).length < Parse.fanModes.length) {
+                fanError = "setup";
+                return;
+            }
+            aux.run(Parse.coolerControlCommand("GET", "/modes-active"), active => {
+                const r = Parse.parseCoolerControl(active["stdout"]);
+                if (fanSetError(r) || fanPending !== "") return;
+                const mode = Parse.activeFanMode(r.body, fanUids);
+                fanActive = mode;
+                if (fanAutoOn) {
+                    // hat jemand anderes (z. B. die CoolerControl-Oberfläche) umgestellt, geht die Automatik aus
+                    if (fanApplied === "") fanApplied = mode;
+                    else if (mode !== fanApplied) {
+                        Plasmoid.configuration.fanAuto = false;
+                        notify(i18n("Automatic fan mode turned off"),
+                            i18n("The fan mode was changed in CoolerControl."), "dialog-information");
+                    }
+                }
+                refreshTooltip();
+            });
+        });
+    }
+
+    // true und fanError gesetzt, wenn die Antwort ein Fehler war
+    function fanSetError(r) {
+        fanError = r.error;
+        fanHttp = r.status;
+        return r.error !== "";
+    }
+
+    // Auswahl von Hand: "auto" schaltet die Automatik ein, ein Modus schaltet sie aus
+    function chooseFanMode(choice) {
+        if (choice === "auto") {
+            Plasmoid.configuration.fanAuto = true;
+            return;
+        }
+        Plasmoid.configuration.fanAuto = false;
+        setFanMode(choice);
+    }
+
+    function setFanMode(mode, fromAuto) {
+        if (Parse.fanModes.indexOf(mode) < 0 || fanPending !== "") return;
+        const uid = fanUids[mode];
+        if (!uid) {
+            fanError = fanError || "setup";
+            queryFans();
+            return;
+        }
+        fanPending = mode;
+        // die UID kommt von CoolerControl selbst; nur Zeichen einer UUID zulassen
+        aux.run(Parse.coolerControlCommand("POST", "/modes-active/" + String(uid).replace(/[^0-9a-zA-Z-]/g, "")), data => {
+            fanPending = "";
+            const r = Parse.parseCoolerControl(data["stdout"]);
+            const ok = !fanSetError(r);
+            if (ok) fanActive = mode;
+            if (fromAuto) {
+                if (ok) fanApplied = mode;
+                else fanRetryAt = Date.now() + 30000;
+            } else if (!ok) notify(i18n("Could not switch the fan mode"), fanErrorText());
+            refreshTooltip();
+        });
+    }
+
+    // Ein Schritt der Lüfter-Automatik pro Messung; CPU-Temperatur aus dem Sensor von LightMon
+    function runFanAuto(now, dt) {
+        if (!fanAutoState) fanAutoState = Parse.fanAutoInit();
+        const r = Parse.fanAutoStep(fanAutoState, {
+            time: now, dt: dt, temp: temp, gpuBusy: fans.gpuBusy, kfd: fans.kfd, gpuAuto: fans.gpuAuto
+        });
+        fanAutoState = r.state;
+        fanAutoReason = r.reason;
+        if (r.mode !== fanActive && fanPending === "" && now >= fanRetryAt && Object.keys(fanUids).length > 0) setFanMode(r.mode, true);
+    }
+
+    function fanErrorText() {
+        if (fanError === "token") return i18n("No CoolerControl access token – see README, section “Fans”.");
+        if (fanError === "rejected") return i18n("CoolerControl rejected the access token. Create a new one.");
+        if (fanError === "readonly") return i18n("The access token is read-only. Create one with write access.");
+        if (fanError === "unreachable") return i18n("CoolerControl is not reachable.");
+        if (fanError === "setup") return i18n("The fan modes are missing in CoolerControl. Run “tools/fans-setup.sh setup”.");
+        if (fanError === "http") return i18n("CoolerControl error (HTTP %1)", String(fanHttp));
+        return "";
+    }
+
+    function fanModeName(mode) {
+        if (mode === "quiet") return i18n("Quiet");
+        if (mode === "normal") return i18n("Normal");
+        if (mode === "cool") return i18n("Cool");
+        if (mode === "auto") return i18n("Automatic");
+        return mode;
+    }
+
+    function fanModeIcon(mode) {
+        if (mode === "quiet") return "audio-volume-low-symbolic";
+        if (mode === "cool") return "temperature-cold-symbolic";
+        if (mode === "auto") return "automated-tasks-symbolic";
+        return "temperature-normal-symbolic";
+    }
+
+    function fanReasonText(reason) {
+        if (!reason) return "";
+        if (reason.code === "gpu") return i18n("%1 computing, GPU %2 %", reason.name, String(reason.value));
+        if (reason.code === "cpu") return i18n("CPU %1 °C for a minute", String(reason.value));
+        if (reason.code === "hold") return i18n("hold %1 s", String(reason.value));
+        return i18n("CPU %1 °C", String(reason.value));
+    }
+
+    // "Automatik → Kühl (ollama rechnet, GPU 96 %)" bzw. nur der Name des Modus
+    function fanStatus(withReason) {
+        const name = fanActive !== "" ? fanModeName(fanActive) : "–";
+        if (!fanAutoOn) return name;
+        const text = i18n("Automatic → %1", name);
+        const why = fanReasonText(fanAutoReason);
+        return withReason && why !== "" ? text + " (" + why + ")" : text;
+    }
+
+    function rpmText(rpm) {
+        return isNaN(rpm) ? "–" : i18n("%1 rpm", String(Math.round(rpm)));
+    }
+
     // Kurzer Grund für die Wahl der Automatik
     function autoReasonText(reason) {
         if (!reason) return "";
@@ -529,6 +765,10 @@ PlasmoidItem {
         if (!isNaN(watts)) rows.push([i18n("Power draw"), watts.toFixed(1) + " W"]);
         if (powerProfile) rows.push([i18n("Power profile"), profileStatus(true)]);
         else if (governor) rows.push([i18n("CPU governor"), governor]);
+        if (fanAvailable && fans) {
+            rows.push([i18n("Fans"), fanStatus(true) + " · " + i18n("CPU fan") + " " + rpmText(fans.cpuRpm)
+                + " · " + i18n("Case fans") + " " + rpmText(Parse.average(fans.caseRpm))]);
+        }
         let html = "<table>";
         for (const row of rows) {
             html += "<tr><td><b>" + row[0] + "</b>&nbsp;&nbsp;</td><td>" + row[1] + "</td></tr>";

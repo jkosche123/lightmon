@@ -30,5 +30,23 @@
         <entry name="autoProfile" type="Bool">
             <default>false</default>
         </entry>
+        <!-- Lüfter-Automatik: Kühl, solange die GPU rechnet oder die CPU länger heiß ist -->
+        <entry name="fanAuto" type="Bool">
+            <default>false</default>
+        </entry>
+        <!-- Abschnitte im Popup eingeklappt -->
+        <entry name="fansCollapsed" type="Bool">
+            <default>false</default>
+        </entry>
+        <entry name="procsCollapsed" type="Bool">
+            <default>false</default>
+        </entry>
+        <!-- Sortierung der Prozessliste: pid, name, cpu, mem; sortReverse kehrt sie um -->
+        <entry name="sortBy" type="String">
+            <default>cpu</default>
+        </entry>
+        <entry name="sortReverse" type="Bool">
+            <default>false</default>
+        </entry>
     </group>
 </kcfg>

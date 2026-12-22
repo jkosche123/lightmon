@@ -1,4 +1,5 @@
 // LightMon für Cinnamon: liest /proc und /sys direkt im Cinnamon-Prozess, ohne Hilfsprozesse
+// (nur der Lüfterbereich ruft curl auf, für die REST-API von CoolerControl)
 const Applet = imports.ui.applet;
 const Main = imports.ui.main;
 const PopupMenu = imports.ui.popupMenu;
@@ -19,6 +20,7 @@ const QUICK_SAMPLE_MS = 700;
 const PROC_INTERVAL_S = 4;
 const MESSAGE_MS = 5000;
 const CLICK_MARGIN = 4;
+const GPU_AUTO_FILE = "/run/gpu-modus/auto-modus";
 const GOVERNOR_FILE = "/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor";
 // power-profiles-daemon: neuer und alter D-Bus-Name
 const POWER_SERVICES = ["org.freedesktop.UPower.PowerProfiles", "net.hadess.PowerProfiles"];
@@ -74,7 +76,10 @@ function loadParse(dir) {
         + "\nreturn { parse: parse, cpuPercent: cpuPercent, topProcesses: topProcesses, knownProfiles: knownProfiles,"
         + " corePeak: corePeak, autoInit: autoInit, autoStep: autoStep, nextProfileChoice: nextProfileChoice,"
         + " historyAdd: historyAdd, sparkline: sparkline, layoutItems: layoutItems, itemKeys: itemKeys,"
-        + " formatBytes: formatBytes, formatRate: formatRate };")();
+        + " formatBytes: formatBytes, formatRate: formatRate, fanModes: fanModes, fanCpuChannel: fanCpuChannel,"
+        + " fanCaseChannels: fanCaseChannels, parseFans: parseFans, average: average, coolerControlCommand: coolerControlCommand,"
+        + " parseCoolerControl: parseCoolerControl, fanModeUids: fanModeUids, activeFanMode: activeFanMode,"
+        + " fanAutoInit: fanAutoInit, fanAutoStep: fanAutoStep, sortKeys: sortKeys, nextSort: nextSort, sortArrow: sortArrow, processTable: processTable };")();
 }
 
 // Gleiche Suche wie in der Plasma-Version: erst hwmon (Intel/AMD), sonst die x86_pkg_temp-Zone
@@ -102,6 +107,71 @@ function findBatteryFiles() {
     return listDir(dir).sort()
         .filter(b => readText(dir + "/" + b + "/type").trim() === "Battery" && readText(dir + "/" + b + "/scope").trim() !== "Device")
         .map(b => dir + "/" + b + "/uevent");
+}
+
+// Wie fanProbeCommand in parse.js: Super-I/O mit Lüftern (nct67xx) und Auslastungsdatei der ersten AMD-Grafikkarte
+function findFanProbe() {
+    const probe = { hwmon: "", gpuBusy: "" };
+    const hwmonDir = "/sys/class/hwmon";
+    for (const h of listDir(hwmonDir).sort()) {
+        if (readText(hwmonDir + "/" + h + "/name").trim().indexOf("nct6") === 0) {
+            probe.hwmon = hwmonDir + "/" + h;
+            break;
+        }
+    }
+    const drmDir = "/sys/class/drm";
+    for (const c of listDir(drmDir).sort()) {
+        if (!/^card\d+$/.test(c)) continue;
+        const dev = drmDir + "/" + c + "/device";
+        if (readText(dev + "/vendor").trim() === "0x1002" && GLib.file_test(dev + "/gpu_busy_percent", GLib.FileTest.EXISTS)) {
+            probe.gpuBusy = dev + "/gpu_busy_percent";
+            break;
+        }
+    }
+    return probe;
+}
+
+// Zeilen im Format von fanReadCommand ("<datei>:<wert>") für parseFans
+function readFanText(probe) {
+    const lines = [];
+    const files = [];
+    for (const i of [probe.cpuChannel].concat(probe.caseChannels)) {
+        files.push(probe.hwmon + "/fan" + i + "_input", probe.hwmon + "/pwm" + i);
+    }
+    if (probe.gpuBusy) files.push(probe.gpuBusy);
+    for (const f of files) {
+        const value = readText(f).trim();
+        if (value !== "") lines.push(f + ":" + value);
+    }
+    // ROCm-Prozesse: der Kernel listet sie für alle lesbar unter /sys/class/kfd/kfd/proc
+    for (const pid of listDir("/sys/class/kfd/kfd/proc")) {
+        if (!/^\d+$/.test(pid)) continue;
+        const comm = readText("/proc/" + pid + "/comm").trim();
+        if (comm !== "") lines.push("/proc/" + pid + "/comm:" + comm);
+    }
+    const gpuAuto = readText(GPU_AUTO_FILE).trim();
+    if (gpuAuto !== "") lines.push(GPU_AUTO_FILE + ":" + gpuAuto);
+    return lines.join("\n");
+}
+
+// Führt einen Shell-Befehl aus, ohne die Oberfläche zu blockieren, und gibt stdout weiter
+function runShell(command, callback) {
+    let proc;
+    try {
+        proc = Gio.Subprocess.new(["sh", "-c", command], Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_SILENCE);
+    } catch (e) {
+        callback("");
+        return;
+    }
+    proc.communicate_utf8_async(null, null, (p, result) => {
+        let out = "";
+        try {
+            out = p.communicate_utf8_finish(result)[1] || "";
+        } catch (e) {
+            out = "";
+        }
+        callback(out);
+    });
 }
 
 function readPageSize() {
@@ -203,11 +273,29 @@ class LightMonApplet extends Applet.Applet {
         this.autoPending = "";
         this.autoRetryAt = 0;
         this.settings.bind("autoProfile", "autoProfile", () => this._onAutoChanged());
+        // Lüfter über CoolerControl: Modus Leise/Normal/Kühl und Lüfter-Automatik (fanAutoStep in parse.js)
+        this.fanAuto = false;
+        this.fanProbe = findFanProbe();
+        this.fanProbe.cpuChannel = this.P.fanCpuChannel;
+        this.fanProbe.caseChannels = this.P.fanCaseChannels;
+        this.fans = null;
+        this.fanUids = {};
+        this.fanActive = "";
+        this.fanError = "";
+        this.fanHttp = 0;
+        this.fanPending = "";
+        this.fanAutoState = null;
+        this.fanAutoReason = null;
+        this.fanApplied = "";
+        this.fanRetryAt = 0;
+        this.fanItems = [];
+        this.fanQueryId = 0;
+        this.settings.bind("fanAuto", "fanAuto", () => this._onFanAutoChanged());
         this._loadItems();
 
         this.tempFile = findTempFile();
         this.batteryFiles = findBatteryFiles();
-        this.history = { cpu: [], mem: [], temp: [], net: [], watts: [] };
+        this.history = { cpu: [], mem: [], temp: [], net: [], watts: [], cpuFan: [] };
         this.pageSize = readPageSize();
         this.prev = null;
         this.prevTime = 0;
@@ -217,7 +305,15 @@ class LightMonApplet extends Applet.Applet {
         this.cur = null;
         this.values = { cpu: 0, mem: 0, memUsedKb: 0, memTotalKb: 0, swapUsedKb: 0, swapTotalKb: 0,
             temp: NaN, load: null, rxRate: 0, txRate: 0, powerProfile: "", governor: "", watts: NaN };
+        // Sortierung der Prozessliste und eingeklappte Abschnitte bleiben über Neustarts erhalten
         this.sortBy = "cpu";
+        this.sortReverse = false;
+        this.fansCollapsed = false;
+        this.procsCollapsed = false;
+        this.settings.bind("sortBy", "sortBy", () => this._refreshTop());
+        this.settings.bind("sortReverse", "sortReverse", () => this._refreshTop());
+        this.settings.bind("fansCollapsed", "fansCollapsed", () => this._updateFanSection());
+        this.settings.bind("procsCollapsed", "procsCollapsed", () => this._onProcsCollapsed());
         this.topProcs = [];
         this.cmdlines = {};
         this.selected = null;
@@ -238,6 +334,16 @@ class LightMonApplet extends Applet.Applet {
 
         this.sample();
         this._restartTimer();
+        if (this._fanAvailable()) {
+            this._fanChanged();
+            this._queryFans();
+            // Änderungen in der CoolerControl-Oberfläche alle 30 s übernehmen
+            // nur solange das Popup offen ist oder die Automatik läuft; beim Öffnen fragt das Popup ohnehin sofort
+            this.fanQueryId = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, 30, () => {
+                if (this.menu.isOpen || this._fanAutoOn()) this._queryFans();
+                return GLib.SOURCE_CONTINUE;
+            });
+        }
     }
 
     // ---------- Panel ----------
@@ -337,6 +443,10 @@ class LightMonApplet extends Applet.Applet {
         if (!isNaN(v.watts)) rows.push(_("Power draw") + ": " + v.watts.toFixed(1) + " W");
         if (v.powerProfile) rows.push(_("Power profile") + ": " + this._profileStatus(true));
         else if (v.governor) rows.push(_("CPU governor") + ": " + v.governor);
+        if (this._fanAvailable() && this.fans) {
+            rows.push(_("Fans") + ": " + this._fanStatus(true) + " · " + _("CPU fan") + " " + this._rpmText(this.fans.cpuRpm)
+                + " · " + _("Case fans") + " " + this._rpmText(this.P.average(this.fans.caseRpm)));
+        }
         rows.push("", _("Click to show top processes"));
         if (this.powerProfiles.indexOf(v.powerProfile) >= 0) rows.push(_("Click the symbol to switch the power profile"));
         return rows.join("\n");
@@ -373,8 +483,8 @@ class LightMonApplet extends Applet.Applet {
         }
         this._arrangeTiles();
         this._updatePowerVisibility();
-        this.procBox.visible = !!this.inPopup.procs;
-        this.hintLabel.visible = !!this.inPopup.procs;
+        this._updateFanSection();
+        this._updateProcSection();
     }
 
     // Ohne power-profiles-daemon steht der Governor als Text da
@@ -616,6 +726,231 @@ class LightMonApplet extends Applet.Applet {
         });
     }
 
+    // ---------- Lüfter ----------
+
+    _fanAvailable() {
+        return this.fanProbe.hwmon !== "";
+    }
+
+    _fanAutoOn() {
+        return !!this.fanAuto && this._fanAvailable();
+    }
+
+    _onFanAutoChanged() {
+        this.fanAutoState = null;
+        this.fanAutoReason = null;
+        this.fanApplied = this.fanActive;
+        this._fanChanged();
+    }
+
+    // Menü, Umschalter und Text nach jeder Änderung von Modus, Fehler oder Automatik
+    _fanChanged() {
+        this._buildFanMenu();
+        this._buildFanSwitch();
+        this._updateFanSection();
+        this._updateTooltip();
+    }
+
+    _coolerControl(method, path, callback) {
+        runShell(this.P.coolerControlCommand(method, path), out => {
+            if (!this.removed) callback(this.P.parseCoolerControl(out));
+        });
+    }
+
+    // true und fanError gesetzt, wenn die Antwort ein Fehler war
+    _fanSetError(r) {
+        this.fanError = r.error;
+        this.fanHttp = r.status;
+        return r.error !== "";
+    }
+
+    // UIDs der drei Modi und den aktiven Modus abfragen
+    _queryFans() {
+        if (!this._fanAvailable() || this.fanPending !== "") return;
+        this._coolerControl("GET", "/modes", modes => {
+            if (this._fanSetError(modes)) return this._fanChanged();
+            this.fanUids = this.P.fanModeUids(modes.body);
+            if (Object.keys(this.fanUids).length < this.P.fanModes.length) {
+                this.fanError = "setup";
+                return this._fanChanged();
+            }
+            this._coolerControl("GET", "/modes-active", r => {
+                if (this._fanSetError(r) || this.fanPending !== "") return this._fanChanged();
+                const mode = this.P.activeFanMode(r.body, this.fanUids);
+                this.fanActive = mode;
+                if (this._fanAutoOn()) {
+                    // hat jemand anderes (z. B. die CoolerControl-Oberfläche) umgestellt, geht die Automatik aus
+                    if (this.fanApplied === "") this.fanApplied = mode;
+                    else if (mode !== this.fanApplied) {
+                        this.fanAuto = false;
+                        this.settings.setValue("fanAuto", false);
+                        Main.notify(_("Automatic fan mode turned off"), _("The fan mode was changed in CoolerControl."));
+                    }
+                }
+                this._fanChanged();
+            });
+        });
+    }
+
+    // Auswahl von Hand: "auto" schaltet die Automatik ein, ein Modus schaltet sie aus
+    _chooseFanMode(choice) {
+        const auto = choice === "auto";
+        if (!!this.fanAuto !== auto) {
+            this.fanAuto = auto;
+            this.settings.setValue("fanAuto", auto);
+            this._onFanAutoChanged();
+        }
+        if (!auto) this._setFanMode(choice);
+    }
+
+    _setFanMode(mode, fromAuto = false) {
+        if (this.P.fanModes.indexOf(mode) < 0 || this.fanPending !== "") return;
+        const uid = this.fanUids[mode];
+        if (!uid) {
+            this.fanError = this.fanError || "setup";
+            this._queryFans();
+            return;
+        }
+        this.fanPending = mode;
+        this._updateFanSection();
+        // die UID kommt von CoolerControl selbst; nur Zeichen einer UUID zulassen
+        this._coolerControl("POST", "/modes-active/" + String(uid).replace(/[^0-9a-zA-Z-]/g, ""), r => {
+            this.fanPending = "";
+            const ok = !this._fanSetError(r);
+            if (ok) this.fanActive = mode;
+            if (fromAuto) {
+                if (ok) this.fanApplied = mode;
+                else this.fanRetryAt = GLib.get_monotonic_time() / 1000 + 30000;
+            } else if (!ok) {
+                Main.notifyError(_("Could not switch the fan mode"), this._fanErrorText());
+            }
+            this._fanChanged();
+        });
+    }
+
+    // Ein Schritt der Lüfter-Automatik pro Messung (Zeiten in ms); CPU-Temperatur aus dem Sensor von LightMon
+    _runFanAuto(now, dt) {
+        if (!this.fanAutoState) this.fanAutoState = this.P.fanAutoInit();
+        const f = this.fans;
+        const r = this.P.fanAutoStep(this.fanAutoState, {
+            time: now, dt: dt, temp: this.values.temp, gpuBusy: f.gpuBusy, kfd: f.kfd, gpuAuto: f.gpuAuto
+        });
+        this.fanAutoState = r.state;
+        this.fanAutoReason = r.reason;
+        if (r.mode !== this.fanActive && this.fanPending === "" && now >= this.fanRetryAt
+            && Object.keys(this.fanUids).length > 0) this._setFanMode(r.mode, true);
+    }
+
+    _fanErrorText() {
+        const e = this.fanError;
+        if (e === "token") return _("No CoolerControl access token – see README, section “Fans”.");
+        if (e === "rejected") return _("CoolerControl rejected the access token. Create a new one.");
+        if (e === "readonly") return _("The access token is read-only. Create one with write access.");
+        if (e === "unreachable") return _("CoolerControl is not reachable.");
+        if (e === "setup") return _("The fan modes are missing in CoolerControl. Run “tools/fans-setup.sh setup”.");
+        if (e === "http") return _("CoolerControl error (HTTP %1)", String(this.fanHttp));
+        return "";
+    }
+
+    _fanModeName(mode) {
+        if (mode === "quiet") return _("Quiet");
+        if (mode === "normal") return _("Normal");
+        if (mode === "cool") return _("Cool");
+        if (mode === "auto") return _("Automatic");
+        return mode;
+    }
+
+    _fanModeGicon(mode) {
+        const names = {
+            quiet: ["audio-volume-low-symbolic"],
+            normal: ["temperature-normal-symbolic", "weather-few-clouds-symbolic"],
+            cool: ["temperature-cold-symbolic", "weather-snow-symbolic"],
+            auto: ["automated-tasks-symbolic", "emblem-synchronizing-symbolic", "view-refresh-symbolic"]
+        };
+        return new Gio.ThemedIcon({ names: names[mode] || names.normal });
+    }
+
+    _fanReasonText(reason) {
+        if (!reason) return "";
+        if (reason.code === "gpu") return _("%1 computing, GPU %2 %", reason.name, String(reason.value));
+        if (reason.code === "cpu") return _("CPU %1 °C for a minute", String(reason.value));
+        if (reason.code === "hold") return _("hold %1 s", String(reason.value));
+        return _("CPU %1 °C", String(reason.value));
+    }
+
+    // "Automatik → Kühl (ollama rechnet, GPU 96 %)" bzw. nur der Name des Modus
+    _fanStatus(withReason) {
+        const name = this.fanActive !== "" ? this._fanModeName(this.fanActive) : "–";
+        if (!this._fanAutoOn()) return name;
+        const text = _("Automatic → %1", name);
+        const why = this._fanReasonText(this.fanAutoReason);
+        return withReason && why !== "" ? text + " (" + why + ")" : text;
+    }
+
+    _rpmText(rpm) {
+        return isNaN(rpm) ? "–" : _("%1 rpm", String(Math.round(rpm)));
+    }
+
+    // Im Rechtsklick-Menü nach den Energieprofilen: Überschrift, Modi (der aktive ist markiert), Trennlinie
+    _buildFanMenu() {
+        for (const item of this.fanItems) item.destroy();
+        this.fanItems = [];
+        if (!this._fanAvailable()) return;
+        const title = new PopupMenu.PopupMenuItem(_("Fans"), { reactive: false });
+        title.label.add_style_class_name("lightmon-menu-title");
+        this.fanItems.push(title);
+        const auto = this._fanAutoOn();
+        for (const mode of this.P.fanModes.concat(["auto"])) {
+            const item = new PopupMenu.PopupMenuItem(this._fanModeName(mode));
+            item.setShowDot(mode === "auto" ? auto : !auto && mode === this.fanActive);
+            item.connect("activate", () => this._chooseFanMode(mode));
+            this.fanItems.push(item);
+        }
+        this.fanItems.push(new PopupMenu.PopupSeparatorMenuItem());
+        const offset = this.powerItems ? this.powerItems.length : 0;
+        this.fanItems.forEach((item, i) => this._applet_context_menu.addMenuItem(item, offset + i));
+    }
+
+    // Umschalter im Popup: die drei Modi und die Automatik
+    _buildFanSwitch() {
+        this.fanSwitch.destroy_all_children();
+        const auto = this._fanAutoOn();
+        for (const mode of this.P.fanModes.concat(["auto"])) {
+            const active = mode === "auto" ? auto : !auto && mode === this.fanActive;
+            const content = new St.BoxLayout({ style_class: "lightmon-switch-content" });
+            content.add_child(new St.Icon({ gicon: this._fanModeGicon(mode), icon_type: St.IconType.SYMBOLIC,
+                style_class: "lightmon-power-icon", y_align: Clutter.ActorAlign.CENTER }));
+            content.add_child(ellipsize(new St.Label({ text: this._fanModeName(mode), y_align: Clutter.ActorAlign.CENTER })));
+            const button = new St.Button({ x_expand: true, can_focus: true,
+                style_class: "lightmon-button lightmon-switch-button" + (active ? " lightmon-switch-active" : "") });
+            button.set_child(content);
+            button.connect("clicked", () => this._chooseFanMode(mode));
+            this.fanSwitch.add_child(button);
+        }
+    }
+
+    _updateFanSection() {
+        if (!this.fanSwitch) return;
+        this.fanTitle.visible = !!this.inPopup.fans && this._fanAvailable();
+        this._setSectionOpen(this.fanTitle, !this.fansCollapsed);
+        const show = this.fanTitle.visible && !this.fansCollapsed;
+        this.fanSwitch.visible = show;
+        this.fanSwitch.opacity = this.fanPending !== "" ? 150 : 255;
+        const text = this.fanError !== "" ? this._fanErrorText() : this._fanAutoOn() ? this._fanStatus(true) : "";
+        this.fanLabel.visible = show && text !== "";
+        this.fanLabel.set_text(text);
+        this.fanLabel.style_class = "lightmon-small" + (this.fanError !== "" ? " lightmon-text-warn" : " lightmon-dim");
+        const f = this.fans;
+        this.fanTiles.visible = show && f !== null;
+        if (!this.fanTiles.visible) return;
+        this.cpuFanTile.value.set_text(this._rpmText(f.cpuRpm));
+        this.cpuFanTile.sub.set_text(_("Duty %1 %", String(Math.round(f.cpuDuty))));
+        this.cpuFanTile.spark.queue_repaint();
+        this.caseFanTile.value.set_text(this._rpmText(this.P.average(f.caseRpm)));
+        this.caseFanTile.sub.set_text(_("Duty %1 %", String(Math.round(this.P.average(f.caseDuty))))
+            + " · " + f.caseRpm.map(r => isNaN(r) ? "–" : String(r)).join(" / "));
+    }
+
     // ---------- Messen ----------
 
     _restartTimer() {
@@ -645,7 +980,7 @@ class LightMonApplet extends Applet.Applet {
         let text = files.map(readText).join("\n");
         const menuOpen = this.menu && this.menu.isOpen;
         const now = GLib.get_monotonic_time() / 1e6;
-        const withProcs = menuOpen && this.inPopup.procs && (forceProcs || now - this.procTime >= PROC_INTERVAL_S - this.interval / 2);
+        const withProcs = menuOpen && this._procsOpen() && (forceProcs || now - this.procTime >= PROC_INTERVAL_S - this.interval / 2);
         if (withProcs) text += "\n" + this._readProcs();
 
         const cur = this.P.parse(text);
@@ -671,12 +1006,19 @@ class LightMonApplet extends Applet.Applet {
             this._remember("net", now, v.rxRate + v.txRate);
             if (this._autoOn()) this._runAuto(now * 1000, dt * 1000, v.cpu, this.P.corePeak(this.prev, cur));
         }
+        // Lüfter nur lesen, wenn jemand hinsieht (Popup, Tooltip) oder die Automatik sie braucht
+        if (this._fanAvailable() && (menuOpen || this.actor.hover || this._fanAutoOn())) {
+            const hadFans = this.fans !== null;
+            this.fans = this.P.parseFans(readFanText(this.fanProbe));
+            this._remember("cpuFan", now, this.fans.cpuRpm);
+            if (this._fanAutoOn() && hadFans && this.prev) this._runFanAuto(now * 1000, (now - this.prevTime) * 1000);
+        }
         this.prev = cur;
         this.prevTime = now;
 
         if (withProcs) {
             this.procBase = this.procPrev;
-            this.topProcs = this.P.topProcesses(this.procBase, cur, this.sortBy, TOP_COUNT, this.pageSize);
+            this.topProcs = this.P.topProcesses(this.procBase, cur, this._sortKey(), TOP_COUNT, this.pageSize, !!this.sortReverse);
             this.procPrev = cur;
             this.procTime = now;
             this.cur = cur;
@@ -757,17 +1099,56 @@ class LightMonApplet extends Applet.Applet {
         box.add_child(this.powerSwitch);
         box.add_child(this.autoLabel);
 
+        // Lüfter über CoolerControl: Modus wählen, Drehzahl und Tastgrad
+        this.fanTitle = this._sectionHeader(_("Fans"), () => {
+            this.fansCollapsed = !this.fansCollapsed;
+            this.settings.setValue("fansCollapsed", this.fansCollapsed);
+            this._updateFanSection();
+        });
+        this.fanTitle.visible = false;
+        this.fanSwitch = new St.BoxLayout({ style_class: "lightmon-switch", x_expand: true, visible: false });
+        equalWidths(this.fanSwitch);
+        // "Automatik → Kühl (ollama rechnet, GPU 96 %)" oder was fehlt
+        this.fanLabel = new St.Label({ style_class: "lightmon-small lightmon-dim", visible: false });
+        this.fanLabel.clutter_text.line_wrap = true;
+        this.fanTiles = new St.BoxLayout({ style_class: "lightmon-tiles", x_expand: true, visible: false });
+        equalWidths(this.fanTiles);
+        const fanTile = (title, sparkKey) => {
+            const tile = new St.BoxLayout({ vertical: true, style_class: "lightmon-tile", x_expand: true });
+            const value = ellipsize(new St.Label({ text: "–", style_class: "lightmon-tile-value" }));
+            const sub = ellipsize(new St.Label({ text: "", style_class: "lightmon-small lightmon-dim" }));
+            tile.add_child(new St.Label({ text: title, style_class: "lightmon-tile-title lightmon-dim" }));
+            tile.add_child(value);
+            tile.add_child(sub);
+            const spark = new St.DrawingArea({ style_class: "lightmon-spark", x_expand: true });
+            if (sparkKey) spark.connect("repaint", area => this._drawSpark(area, sparkKey, 0, 2000));
+            tile.add_child(spark);
+            this.fanTiles.add_child(tile);
+            return { value: value, sub: sub, spark: spark };
+        };
+        this.cpuFanTile = fanTile(_("CPU fan"), "cpuFan");
+        this.caseFanTile = fanTile(_("Case fans"), "");
+        for (const actor of [this.fanTitle, this.fanSwitch, this.fanLabel, this.fanTiles]) box.add_child(actor);
+
+        this.procTitle = this._sectionHeader(_("Top 10 processes"), () => {
+            this.procsCollapsed = !this.procsCollapsed;
+            this.settings.setValue("procsCollapsed", this.procsCollapsed);
+            this._onProcsCollapsed();
+        });
+        box.add_child(this.procTitle);
         this.procBox = new St.BoxLayout({ vertical: true, style_class: "lightmon-procs", x_expand: true });
         box.add_child(this.procBox);
 
         // Tabellenkopf
         const header = new St.BoxLayout({ style_class: "lightmon-header", x_expand: true });
-        header.add_child(new St.Label({ text: "PID", style_class: "lightmon-col-pid lightmon-small lightmon-dim" }));
-        header.add_child(new St.Label({ text: _("Process"), style_class: "lightmon-small lightmon-dim", x_expand: true }));
-        this.sortCpu = this._sortButton("CPU", "cpu", "lightmon-col-cpu");
-        this.sortMem = this._sortButton("RAM", "mem", "lightmon-col-mem");
-        header.add_child(this.sortCpu);
-        header.add_child(this.sortMem);
+        this.sortButtons = [
+            this._sortButton("PID", "pid", "lightmon-col-pid", St.Align.START),
+            this._sortButton(_("Process"), "name", "", St.Align.START),
+            this._sortButton("CPU", "cpu", "lightmon-col-cpu", St.Align.END),
+            this._sortButton("RAM", "mem", "lightmon-col-mem", St.Align.END)
+        ];
+        this.sortButtons[1].x_expand = true;
+        for (const b of this.sortButtons) header.add_child(b);
         this.procBox.add_child(header);
 
         this.emptyLabel = new St.Label({ text: _("Reading processes…"), style_class: "lightmon-small lightmon-dim" });
@@ -786,19 +1167,30 @@ class LightMonApplet extends Applet.Applet {
         this.actionBar = new St.BoxLayout({ style_class: "lightmon-actionbar", vertical: true, x_expand: true, visible: false });
         this.actionLabel = ellipsize(new St.Label({ x_expand: true }));
         const buttons = new St.BoxLayout({ style_class: "lightmon-actionbuttons", x_align: Clutter.ActorAlign.END });
-        this.copyButton = this._button(_("Copy PID"), () => this._copySelectedPid());
+        // Kopieren in eigener Zeile über Beenden/Abbrechen, damit alles in die Breite passt
+        this.copyBox = new St.BoxLayout({ style_class: "lightmon-actionbuttons", x_align: Clutter.ActorAlign.END });
+        this.copyButton = this._button(_("Copy PID"), () => this._copySelected(String(this.selected.pid), _("PID %1 copied", this.selected.pid)));
+        for (const b of [
+            this.copyButton,
+            this._button(_("Copy name"), () => this._copySelected(this.selected.name, _("Copied"))),
+            this._button(_("Copy command line"), () => this._copySelected(this._cmdline(this.selected), _("Copied"))),
+            this._button(_("Copy list"), () => this._copySelected(this.P.processTable(this.topProcs), _("Copied")))
+        ]) this.copyBox.add_child(b);
         this.killButton = this._button(_("End…"), () => this._askKill());
         this.confirmButton = this._button(_("End"), () => this._confirmKill());
         this.cancelButton = this._button(_("Cancel"), () => this._clearSelection());
-        for (const b of [this.copyButton, this.killButton, this.confirmButton, this.cancelButton]) {
+        for (const b of [this.killButton, this.confirmButton, this.cancelButton]) {
             buttons.add_child(b);
         }
         this.actionBar.add_child(this.actionLabel);
+        this.actionBar.add_child(this.copyBox);
         this.actionBar.add_child(buttons);
         this.procBox.add_child(this.actionBar);
 
         this.messageLabel = ellipsize(new St.Label({ visible: false }));
         box.add_child(this.messageLabel);
+        // Prozessliste samt Meldungen zuoberst, darunter Kennzahlen, Energieprofil und Lüfter
+        [this.procTitle, this.procBox, this.messageLabel].forEach((actor, i) => box.set_child_at_index(actor, i));
 
         const footer = new St.BoxLayout({ x_expand: true });
         this.hintLabel = ellipsize(new St.Label({
@@ -818,16 +1210,69 @@ class LightMonApplet extends Applet.Applet {
         return button;
     }
 
-    _sortButton(text, key, colClass) {
+    // Überschrift eines Abschnitts im Popup; Klick klappt ihn ein und aus
+    _sectionHeader(title, onToggle) {
+        const button = new St.Button({ style_class: "lightmon-section", x_expand: true, x_align: St.Align.START, can_focus: true });
+        const label = new St.Label({ style_class: "lightmon-small lightmon-dim" });
+        button.set_child(label);
+        button._title = title;
+        button._label = label;
+        button.connect("clicked", onToggle);
+        return button;
+    }
+
+    _setSectionOpen(button, open) {
+        button._label.set_text((open ? "▾ " : "▸ ") + button._title);
+    }
+
+    _sortKey() {
+        return this.P.sortKeys.indexOf(this.sortBy) >= 0 ? this.sortBy : "cpu";
+    }
+
+    _procsOpen() {
+        return !!this.inPopup.procs && !this.procsCollapsed;
+    }
+
+    _updateProcSection() {
+        this.procTitle.visible = !!this.inPopup.procs;
+        this._setSectionOpen(this.procTitle, this._procsOpen());
+        this.procBox.visible = this._procsOpen();
+        this.hintLabel.visible = this._procsOpen();
+    }
+
+    // Aufklappen liest sofort neu, Einklappen verwirft die Liste
+    _onProcsCollapsed() {
+        this.procPrev = null;
+        this.procBase = null;
+        this.topProcs = [];
+        this._clearSelection();
+        this._updateProcSection();
+        if (this._procsOpen() && this.menu.isOpen) {
+            this.sample(true);
+            if (this.quickId) GLib.source_remove(this.quickId);
+            this.quickId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, QUICK_SAMPLE_MS, () => {
+                this.quickId = 0;
+                if (this.menu.isOpen) this.sample(true);
+                return GLib.SOURCE_REMOVE;
+            });
+        }
+    }
+
+    // Klick auf eine Spaltenüberschrift; dieselbe Spalte noch einmal kehrt die Reihenfolge um
+    _sortButton(text, key, colClass, align) {
         // St.Button erbt von St.Bin: x_align richtet hier das Kind aus und erwartet St.Align
-        const button = new St.Button({ style_class: "lightmon-sort " + colClass, x_align: St.Align.END });
+        const button = new St.Button({ style_class: "lightmon-sort " + colClass, x_align: align });
         const label = new St.Label({ text: text });
         button.set_child(label);
         button._label = label;
         button._text = text;
         button._key = key;
         button.connect("clicked", () => {
-            this.sortBy = key;
+            const next = this.P.nextSort(this._sortKey(), !!this.sortReverse, key);
+            this.sortBy = next.sortBy;
+            this.sortReverse = next.reverse;
+            this.settings.setValue("sortBy", next.sortBy);
+            this.settings.setValue("sortReverse", next.reverse);
             this._refreshTop();
         });
         return button;
@@ -875,6 +1320,7 @@ class LightMonApplet extends Applet.Applet {
             this._clearSelection();
             this._updateMenu();
             this.sample(true);
+            this._queryFans();
             // zweite Messung kurz danach, damit CPU-Werte nicht erst nach einem vollen Takt erscheinen
             if (this.quickId) GLib.source_remove(this.quickId);
             this.quickId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, QUICK_SAMPLE_MS, () => {
@@ -892,7 +1338,7 @@ class LightMonApplet extends Applet.Applet {
     _refreshTop() {
         // neu sortieren ohne neue Messung, mit derselben Vergleichsmessung wie die angezeigte Liste
         if (this.cur && this.cur.procs && this.menu.isOpen) {
-            this.topProcs = this.P.topProcesses(this.procBase, this.cur, this.sortBy, TOP_COUNT, this.pageSize);
+            this.topProcs = this.P.topProcesses(this.procBase, this.cur, this._sortKey(), TOP_COUNT, this.pageSize, !!this.sortReverse);
         }
         this._updateMenu();
     }
@@ -910,10 +1356,11 @@ class LightMonApplet extends Applet.Applet {
         this.tiles.net.sub.set_text("↑ " + P.formatRate(v.txRate));
         this.tiles.watts.value.set_text(isNaN(v.watts) ? "–" : v.watts.toFixed(1) + " W");
         for (const key in this.tiles) this.tiles[key].spark.queue_repaint();
+        this._updateFanSection();
 
-        for (const b of [this.sortCpu, this.sortMem]) {
-            const active = b._key === this.sortBy;
-            b._label.set_text(b._text + (active ? " ▾" : ""));
+        for (const b of this.sortButtons) {
+            const active = b._key === this._sortKey();
+            b._label.set_text(b._text + (active ? " " + this.P.sortArrow(b._key, !!this.sortReverse) : ""));
             if (active) b.add_style_class_name("lightmon-sort-active");
             else b.remove_style_class_name("lightmon-sort-active");
         }
@@ -937,12 +1384,12 @@ class LightMonApplet extends Applet.Applet {
             row.cpu.set_text(p.cpu >= 0 ? p.cpu.toFixed(1) + " %" : "…");
             row.mem.set_text(P.formatBytes(p.mem));
             // Balken: Anteil am größten Wert der Liste in der aktuellen Sortierung
-            const share = this.sortBy === "mem"
+            const share = this._sortKey() === "mem"
                 ? (maxMem > 0 ? p.mem / maxMem : 0)
                 : (maxCpu > 0 && p.cpu >= 0 ? p.cpu / maxCpu : 0);
             row.share = share;
             row.fill.set_width(Math.round(row.track.width * share));
-            row.fill.style_class = levelClass(this.sortBy === "cpu" ? p.cpu : 0);
+            row.fill.style_class = levelClass(this._sortKey() !== "mem" ? p.cpu : 0);
             if (this.selected && this.selected.pid === p.pid) row.actor.add_style_class_name("lightmon-row-selected");
             else row.actor.remove_style_class_name("lightmon-row-selected");
         }
@@ -983,16 +1430,16 @@ class LightMonApplet extends Applet.Applet {
             this.actionBar.remove_style_class_name("lightmon-confirm");
             this.actionLabel.set_text(_("“%1” (PID %2)", s.name, s.pid));
         }
-        this.copyButton.visible = !this.confirming;
+        this.copyBox.visible = !this.confirming;
         this.killButton.visible = !this.confirming;
         this.confirmButton.visible = this.confirming;
         this.cancelButton.visible = true;
     }
 
-    _copySelectedPid() {
+    _copySelected(text, message) {
         if (!this.selected) return;
-        St.Clipboard.get_default().set_text(St.ClipboardType.CLIPBOARD, String(this.selected.pid));
-        this._showMessage(_("PID %1 copied", this.selected.pid), false);
+        St.Clipboard.get_default().set_text(St.ClipboardType.CLIPBOARD, text);
+        this._showMessage(message, false);
         this._clearSelection();
     }
 
@@ -1055,10 +1502,10 @@ class LightMonApplet extends Applet.Applet {
     }
 
     on_applet_removed_from_panel() {
-        for (const id of [this.timerId, this.quickId, this.messageId]) {
+        for (const id of [this.timerId, this.quickId, this.messageId, this.fanQueryId]) {
             if (id) GLib.source_remove(id);
         }
-        this.timerId = this.quickId = this.messageId = 0;
+        this.timerId = this.quickId = this.messageId = this.fanQueryId = 0;
         this.removed = true;
         for (const id of this.powerSignals || []) this.powerProxy.disconnect(id);
         this.powerSignals = [];

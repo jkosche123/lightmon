@@ -75,8 +75,6 @@ msgstr "„%1“ konnte nicht beendet werden: keine Berechtigung"
 msgid "Could not end “%1”: %2"
 msgstr "„%1“ konnte nicht beendet werden: %2"
 
-msgid "Right-click a row: copy PID / end process"
-msgstr "Rechtsklick auf Zeile: PID kopieren / beenden"
 
 msgid "Click a row: copy PID / end process"
 msgstr "Klick auf Zeile: PID kopieren / beenden"
@@ -200,3 +198,78 @@ msgstr "Automatik für das Energieprofil ausgeschaltet"
 
 msgid "The power profile was changed elsewhere to “%1”."
 msgstr "Das Energieprofil wurde an anderer Stelle auf „%1“ gestellt."
+
+msgid "Fans"
+msgstr "Lüfter"
+
+msgid "Fans (CoolerControl)"
+msgstr "Lüfter (CoolerControl)"
+
+msgid "Quiet"
+msgstr "Leise"
+
+msgid "Normal"
+msgstr "Normal"
+
+msgid "Cool"
+msgstr "Kühl"
+
+msgid "CPU fan"
+msgstr "CPU-Lüfter"
+
+msgid "Case fans"
+msgstr "Gehäuselüfter"
+
+msgid "Duty %1 %"
+msgstr "Tastgrad %1 %"
+
+msgid "%1 rpm"
+msgstr "%1 U/min"
+
+msgid "%1 computing, GPU %2 %"
+msgstr "%1 rechnet, GPU %2 %"
+
+msgid "CPU %1 °C for a minute"
+msgstr "CPU seit einer Minute %1 °C"
+
+msgid "CPU %1 °C"
+msgstr "CPU %1 °C"
+
+msgid "Automatic fan mode turned off"
+msgstr "Lüfter-Automatik ausgeschaltet"
+
+msgid "The fan mode was changed in CoolerControl."
+msgstr "Der Lüftermodus wurde in CoolerControl geändert."
+
+msgid "Could not switch the fan mode"
+msgstr "Lüftermodus konnte nicht umgeschaltet werden"
+
+msgid "No CoolerControl access token – see README, section “Fans”."
+msgstr "Kein Zugangs-Token für CoolerControl – siehe README, Abschnitt „Lüfter“."
+
+msgid "CoolerControl rejected the access token. Create a new one."
+msgstr "CoolerControl hat den Zugangs-Token abgelehnt. Lege einen neuen an."
+
+msgid "The access token is read-only. Create one with write access."
+msgstr "Der Zugangs-Token darf nur lesen. Lege einen mit Schreibrecht an."
+
+msgid "CoolerControl is not reachable."
+msgstr "CoolerControl ist nicht erreichbar."
+
+msgid "The fan modes are missing in CoolerControl. Run “tools/fans-setup.sh setup”."
+msgstr "In CoolerControl fehlen die Lüftermodi. Führe „tools/fans-setup.sh setup“ aus."
+
+msgid "CoolerControl error (HTTP %1)"
+msgstr "CoolerControl-Fehler (HTTP %1)"
+
+msgid "Copy name"
+msgstr "Namen kopieren"
+
+msgid "Copy command line"
+msgstr "Befehlszeile kopieren"
+
+msgid "Copy list"
+msgstr "Liste kopieren"
+
+msgid "Copied"
+msgstr "Kopiert"
